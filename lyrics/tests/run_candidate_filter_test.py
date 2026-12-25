@@ -9,6 +9,7 @@ APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 spec = importlib.util.spec_from_file_location("tesla_hub_lyrics_app", APP_PATH)
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
+app.LOGIN_REQUIRED = False      # these tests are about other things; run_auth_test.py covers the login
 
 
 def main():

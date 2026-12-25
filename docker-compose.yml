@@ -3,8 +3,9 @@
 #   cp .env.example .env        # then fill it in
 #   docker compose up -d --build
 #
-# Both services listen on BIND_ADDR (127.0.0.1 by default) and have no login of their
-# own: publish them only through a reverse proxy with authentication (see deploy/).
+# Both services listen on BIND_ADDR (127.0.0.1 by default). Lyrics only, on a public port:
+#   BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics   (put HTTPS in front; see README)
+# The mirror has no login of its own: publish it only through an authenticating proxy (deploy/).
 # The in-car menu (menu/) is a static page served by that reverse proxy.
 # Host-specific additions (e.g. an oauth2-proxy) belong in docker-compose.override.yml.
 name: tesla-hub
@@ -26,12 +27,21 @@ services:
     user: "10001:10001"
     stop_grace_period: 70s
     environment:
-      TM_DB_HOST: ${TM_DB_HOST:-database}
-      TM_DB_NAME: ${TM_DB_NAME:-teslamate}
-      TM_DB_USER: ${TM_DB_USER:-teslamate}
-      TM_DB_PASS: ${TM_DB_PASS:-}
-      TM_ENCRYPTION_KEY: ${TM_ENCRYPTION_KEY:-}
+      TESLA_ACCESS_TOKEN: ${TESLA_ACCESS_TOKEN:-}
+      TESLA_REFRESH_TOKEN: ${TESLA_REFRESH_TOKEN:-}
       TESLA_VIN: ${TESLA_VIN:-}
+      TESLA_API_HOST: ${TESLA_API_HOST:-https://owner-api.teslamotors.com}
+      TESLA_TOKEN_URL: ${TESLA_TOKEN_URL:-https://auth.tesla.com/oauth2/v3/token}
+      TESLA_CLIENT_ID: ${TESLA_CLIENT_ID:-ownerapi}
+      TESLA_MAX_CALLS_PER_HOUR: ${TESLA_MAX_CALLS_PER_HOUR:-120}
+      TESLA_MAX_CALLS_PER_MONTH: ${TESLA_MAX_CALLS_PER_MONTH:-4000}
+      TESLA_AUTH_URL: ${TESLA_AUTH_URL:-https://auth.tesla.com/oauth2/v3/authorize}
+      TESLA_CLIENT_SECRET: ${TESLA_CLIENT_SECRET:-}
+      TESLA_REDIRECT_URI: ${TESLA_REDIRECT_URI:-}
+      TESLA_SCOPE: ${TESLA_SCOPE:-}
+      TOKEN_PAGE_PIN: ${TOKEN_PAGE_PIN:-}
+      LYRICS_LOGIN: ${LYRICS_LOGIN:-on}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
       TRANSLATE_TARGET_LANG: ${TRANSLATE_TARGET_LANG:-zh-CN}
       REPORT_GITHUB_REPO: ${REPORT_GITHUB_REPO:-}
       REPORT_GITHUB_TOKEN: ${REPORT_GITHUB_TOKEN:-}
@@ -42,7 +52,6 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${LYRICS_PORT:-8475}:8475"
-    networks: [default, teslamate]
     cpus: "1.0"
     mem_limit: 512m
     pids_limit: 64
@@ -80,9 +89,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-
-networks:
-  # TeslaMate's network: the lyrics service reads TeslaMate's database (Tesla token, cars).
-  teslamate:
-    external: true
-    name: ${TESLAMATE_NETWORK:-teslamate_default}

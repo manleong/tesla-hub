@@ -13,6 +13,7 @@ APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 spec = importlib.util.spec_from_file_location("tesla_hub_lyrics_app", APP_PATH)
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
+app.LOGIN_REQUIRED = False      # these tests are about other things; run_auth_test.py covers the login
 
 
 def test_song_query_rejects_unbounded_or_nonfinite_input():
@@ -108,7 +109,7 @@ def test_global_offset_setting_is_bounded():
             assert client.post("/api/settings", json={"globalOffset": "nan"}).status_code == 400
             assert client.post("/api/settings", json={"globalOffset": -1.25}).status_code == 200
             assert client.get("/api/settings").get_json() == {"globalOffset": -1.2}
-            assert os.stat(settings).st_mode & 0o777 == 0o600
+            assert os.name == "nt" or os.stat(settings).st_mode & 0o777 == 0o600
 
 
 def test_reports_become_deduplicated_issues_without_markdown_or_mentions():
@@ -136,7 +137,7 @@ def test_reports_become_deduplicated_issues_without_markdown_or_mentions():
             assert again.get_json() == {"ok": True, "duplicate": True}
             assert other.status_code == 200 and over.status_code == 429
             assert len(sent) == 2
-            assert os.stat(reported).st_mode & 0o777 == 0o600
+            assert os.name == "nt" or os.stat(reported).st_mode & 0o777 == 0o600
     # values are inline code: no Markdown, links, mentions or line breaks get through
     assert app._gh_code("a`b\n@team [x](http://e) | y") == "`a b @team [x](http://e) \\| y`"
     assert app._gh_code("") == "—"

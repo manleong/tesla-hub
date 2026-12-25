@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;box-sizing:border-box}
+img{background:#fff;border-radius:12px;padding:6px}
+.dim{opacity:.7;font-size:15px}
+code{font-size:22px;letter-spacing:.08em}
+details{margin-top:18px}
+input,button{font-size:16px;padding:10px;border-radius:8px}
+</style></head>
+<body>
+<div id="t" style="font-size:20px"></div>
+<img id="qr" alt="QR" width="220" height="220" hidden>
+<div class="dim" id="code"></div>
+<div class="dim" id="msg"></div>
+<details><summary class="dim" id="alt"></summary>
+  <input id="pin" type="password" autocomplete="current-password"> <button id="go"></button>
+</details>
+<script>
+const $=id=>document.getElementById(id);
+const zh=/^zh/i.test(navigator.language||"");
+const S={t:["Scan with your phone to sign this screen in","用手机扫码，登录这块屏幕"],
+  alt:["Or type the PIN here","或在这里输入 PIN"],go:["OK","确定"],
+  off:["Set TOKEN_PAGE_PIN on the server first.","请先在服务器设置 TOKEN_PAGE_PIN。"],
+  bad:["Wrong PIN","PIN 错误"],many:["Too many tries, wait 15 minutes","尝试太多次，15 分钟后再试"],
+  wait:["Waiting for your phone…","等待手机确认…"],code:["Code","代码"]};
+const L=k=>S[k][zh?1:0];
+document.documentElement.lang=zh?"zh-CN":"en"; $("t").textContent=L("t"); $("alt").textContent=L("alt"); $("go").textContent=L("go");
+async function post(u,b){ const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); return [r,await r.json().catch(()=>({}))]; }
+let timer=null;
+async function start(){
+  clearTimeout(timer);
+  const [r,d]=await post("api/auth/pair/start",{});
+  if(!d.ok){ $("msg").textContent = d.error==="token_page_disabled" ? L("off") : (d.error==="too_many_attempts" ? L("many") : "…"); return; }
+  const link=new URL("token",location.href).href+"?pair="+encodeURIComponent(d.pid);
+  $("qr").src="api/token/qr.svg?u="+encodeURIComponent(link); $("qr").hidden=false;
+  $("code").textContent=L("code")+": "+d.pid; $("msg").textContent=L("wait");
+  const until=Date.now()+d.ttl*1000-5000;
+  (async function poll(){
+    if(Date.now()>until) return start();
+    try{ const [r2,d2]=await post("api/auth/pair/poll",{pid:d.pid,poll:d.poll});
+      if(d2.ok&&d2.approved) return location.reload();
+      if(!d2.ok) return start();
+    }catch(e){}
+    timer=setTimeout(poll,2000);
+  })();
+}
+$("go").onclick=async()=>{ const [r,d]=await post("api/auth/login",{pin:$("pin").value});
+  if(d.ok) return location.reload(); $("msg").textContent = d.error==="too_many_attempts"?L("many"):L("bad"); };
+start();
+</script></body></html>

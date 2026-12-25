@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """Tesla "now playing" and synchronized-lyrics web page.
 
-The app reuses TeslaMate's encrypted Owner API access token, reads the current
-media state, and confidence-gates matches from several lyric providers. Per-song
-preferences stay in the browser; the global offset is stored on the server. Part of
-tesla-hub: the Compose setup publishes the service on loopback, for an authenticated
-HTTPS reverse proxy in front.
+The app reads the current media state with a Tesla access token that comes from the
+environment, a token file, or the PIN-protected /token phone page (optionally kept
+fresh with a refresh token), and confidence-gates matches from several lyric
+providers. Tesla calls are counted and capped per hour. Per-song preferences stay in
+the browser; the global offset is stored on the server.
 """
 import base64
+import collections
 import concurrent.futures
+import difflib
 import hashlib
+import hmac
 import html
+import io
 import json
 import math
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -25,9 +31,9 @@ from collections import OrderedDict
 from functools import wraps
 from pathlib import Path
 
-import psycopg2
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from flask import Flask, jsonify, request, Response
+import qrcode
+import qrcode.image.svg
+from flask import Flask, g, jsonify, request, Response
 
 try:                       # trad->simp folding so 陀飛輪==陀飞轮 when matching titles/artists
     from zhconv import convert as _zhconv
@@ -43,21 +49,44 @@ def _env(name, default=""):
     return v if v not in (None, "") else default
 
 
-# Tesla Owner API. The access token is TeslaMate's own (see below).
+# Tesla API (Owner API or Fleet API host). Tokens: the token file (written by the
+# /token phone page or by a refresh) wins over the environment seed values.
 API_HOST = _env("TESLA_API_HOST", default="https://owner-api.teslamotors.com")
 FORCED_VIN = _env("TESLA_VIN").strip()
-
-# TeslaMate database: source of the encrypted Tesla access token and the car list.
-TESLAMATE_DB_HOST = _env("TM_DB_HOST", default="database")
-TESLAMATE_DB_NAME = _env("TM_DB_NAME", default="teslamate")
-TESLAMATE_DB_USER = _env("TM_DB_USER", default="teslamate")
-TESLAMATE_DB_PASS = _env("TM_DB_PASS")
-TESLAMATE_ENCRYPTION_KEY = _env("TM_ENCRYPTION_KEY")
-TESLAMATE_ACCESS_TTL = float(_env("TESLAMATE_ACCESS_TTL", default="60"))
+ENV_ACCESS_TOKEN = _env("TESLA_ACCESS_TOKEN").strip()
+ENV_REFRESH_TOKEN = _env("TESLA_REFRESH_TOKEN").strip()
+# Refresh endpoint + client id: "ownerapi" on auth.tesla.com for tokens made by Tesla
+# Auth style apps; a Fleet API app uses fleet-auth.prd.vn.cloud.tesla.com and its own id.
+TESLA_TOKEN_URL = _env("TESLA_TOKEN_URL", default="https://auth.tesla.com/oauth2/v3/token")
+TESLA_CLIENT_ID = _env("TESLA_CLIENT_ID", default="ownerapi")
+# Hard cap on Tesla API calls in any rolling hour (vehicle_data and the car list).
+MAX_CALLS_PER_HOUR = int(_env("TESLA_MAX_CALLS_PER_HOUR", default="120"))
+# Hard cap per calendar month (UTC), kept across restarts. Fleet API gives a $10 monthly
+# credit = 5000 data calls at $0.002 (every status below 500 is billed, 408 included);
+# 4000 leaves headroom for the car list, rounding and a billing month that differs by hours.
+MAX_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_MONTH", default="4000"))
+# Phone sign-in. Default: the owner-API client ("ownerapi") with PKCE; the phone pastes
+# back the address Tesla's login ends on. With TESLA_CLIENT_SECRET + TESLA_REDIRECT_URI
+# (your own Fleet API app) Tesla redirects to this server and nothing is pasted.
+TESLA_AUTH_URL = _env("TESLA_AUTH_URL", default="https://auth.tesla.com/oauth2/v3/authorize")
+TESLA_CLIENT_SECRET = _env("TESLA_CLIENT_SECRET").strip()
+TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI").strip()
+TESLA_SCOPE = _env("TESLA_SCOPE")
+OWNER_REDIRECT_URI = "https://auth.tesla.com/void/callback"
+# PIN for the /token page. Unset or shorter than 6 characters = the page is off.
+TOKEN_PAGE_PIN = _env("TOKEN_PAGE_PIN")
 
 # Runtime data files (live on the mounted /data volume).
 SETTINGS_FILE = _env("SETTINGS_FILE", default="/data/settings.json")
 REPORTED_FILE = _env("REPORTED_FILE", default="/data/reported.json")
+TOKEN_FILE = _env("TOKEN_FILE", default="/data/tesla-token.json")
+SESSIONS_FILE = _env("SESSIONS_FILE", default="/data/sessions.json")
+# Login for the page and every API (except /healthz). Off only when your own proxy already
+# logs people in. TRUST_PROXY=1: the server sits behind exactly one reverse proxy that sets
+# X-Forwarded-For / X-Forwarded-Proto (needed for per-address PIN limits and the Secure cookie).
+LOGIN_REQUIRED = _env("LYRICS_LOGIN", default="on").lower() not in ("off", "0", "false", "no")
+TRUST_PROXY = _env("TRUST_PROXY", default="0").lower() in ("1", "true", "yes", "on")
+CALLS_FILE = _env("CALLS_FILE", default="/data/tesla-calls.json")
 
 # Optional: "wrong lyrics" reports become GitHub issues (see README). Unset = no report button.
 REPORT_GITHUB_REPO = _env("REPORT_GITHUB_REPO").strip()
@@ -181,7 +210,12 @@ _expensive_slots = threading.BoundedSemaphore(3)
 # unbounded number of background threads/futures.
 _provider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="lyrics-provider")
 _provider_slots = threading.BoundedSemaphore(10)
-_tm_access = {"token": None, "ts": 0.0}
+_calls_lock = threading.Lock()
+# shortcut: call counts live in memory and reset on restart; persist them if that matters.
+_calls = {"day": "", "today": 0, "recent": collections.deque(), "why": ""}
+_month = {"key": None, "used": 0}
+_refresh_state = {"last_try": 0.0}
+_pin_fails = {}          # client address -> deque of wrong-PIN times
 _vin_cache = {"vin": FORCED_VIN or None}
 _lyrics_cache = BoundedTTLCache(512, 24 * 3600)
 _candidate_usable_cache = BoundedTTLCache(2048, 6 * 3600)
@@ -237,18 +271,20 @@ def _atomic_write_json(path, payload):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=directory)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):      # POSIX only; skipped on a Windows dev box
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             fd = -1
             json.dump(payload, f, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        if os.name != "nt":
+            dir_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
     finally:
         if fd >= 0:
             os.close(fd)
@@ -309,86 +345,200 @@ def _limit_expensive(fn):
 
 
 # ---------------- Tesla token + media ----------------
-def _cloak_decrypt_aes_gcm(ciphertext):
-    """Decrypt TeslaMate 4 private.tokens bytea (Cloak AES.GCM.V1)."""
-    if not TESLAMATE_ENCRYPTION_KEY:
-        raise RuntimeError("missing TeslaMate encryption key")
-    b = bytes(ciphertext)
-    if len(b) < 2 or b[0] != 1:
-        raise RuntimeError("unsupported TeslaMate token header")
-    tag_len = b[1]
-    tag = b[2:2 + tag_len].decode("ascii", "replace")
-    if tag != "AES.GCM.V1":
-        raise RuntimeError(f"unsupported TeslaMate token cipher {tag!r}")
-    p = 2 + tag_len
-    iv = b[p:p + 12]
-    auth_tag = b[p + 12:p + 28]
-    ct = b[p + 28:]
-    key = hashlib.sha256(TESLAMATE_ENCRYPTION_KEY.encode()).digest()
-    return AESGCM(key).decrypt(iv, ct + auth_tag, b"AES256GCM").decode()
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{20,8192}")
 
 
-def _load_teslamate_access():
-    now = time.time()
-    if _tm_access["token"] and now - _tm_access["ts"] < TESLAMATE_ACCESS_TTL:
-        return _tm_access["token"]
-    if not TESLAMATE_DB_PASS:
-        raise RuntimeError("missing TeslaMate DB password")
-    with psycopg2.connect(
-        host=TESLAMATE_DB_HOST,
-        dbname=TESLAMATE_DB_NAME,
-        user=TESLAMATE_DB_USER,
-        password=TESLAMATE_DB_PASS,
-        connect_timeout=5,
-    ) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT access FROM private.tokens ORDER BY updated_at DESC LIMIT 1")
-            row = cur.fetchone()
-    if not row or row[0] is None:
-        raise RuntimeError("no TeslaMate access token in DB")
-    token = _cloak_decrypt_aes_gcm(row[0])
-    _tm_access.update(token=token, ts=now)
-    return token
-
-
-def get_access():
-    """TeslaMate's current access token (TeslaMate keeps it refreshed)."""
-    with _tok_lock:
-        return _load_teslamate_access()
-
-
-def _load_default_vin_from_teslamate():
-    if not TESLAMATE_DB_PASS:
+def _jwt_exp(token):
+    """Expiry (unix seconds) of a JWT access token, or None when it is not a JWT."""
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        exp = data.get("exp")
+        return float(exp) if isinstance(exp, (int, float)) else None
+    except Exception:
         return None
-    with psycopg2.connect(
-        host=TESLAMATE_DB_HOST,
-        dbname=TESLAMATE_DB_NAME,
-        user=TESLAMATE_DB_USER,
-        password=TESLAMATE_DB_PASS,
-        connect_timeout=5,
-    ) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT vin
-                FROM cars
-                WHERE vin IS NOT NULL AND vin <> ''
-                ORDER BY display_priority ASC, id ASC
-                LIMIT 1
-                """
-            )
-            row = cur.fetchone()
-    return row[0] if row else None
+
+
+def _load_tokens():
+    if _unsaved:
+        return {"access": _unsaved["access"], "refresh": _unsaved["refresh"], "vin": "", "updated": 0}
+    try:
+        with open(TOKEN_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and (data.get("access") or data.get("refresh")):
+            return {"access": data.get("access") or "", "refresh": data.get("refresh") or "",
+                    "vin": data.get("vin") or "", "updated": data.get("updated") or 0}
+    except Exception:
+        pass
+    return {"access": ENV_ACCESS_TOKEN, "refresh": ENV_REFRESH_TOKEN, "vin": "", "updated": 0}
+
+
+_KEEP = object()
+
+
+def _save_tokens(access, refresh, vin=_KEEP):
+    """Write the token file. The chosen vehicle is kept unless `vin` is given."""
+    if vin is _KEEP:
+        vin = _load_tokens()["vin"]
+    _atomic_write_json(TOKEN_FILE, {"access": access or "", "refresh": refresh or "",
+                                    "vin": vin or "", "updated": time.time()})
+    _unsaved.clear()
+
+
+def _token_store_writable():
+    """True when a file can be created and replaced next to TOKEN_FILE. Checked before a
+    refresh: Tesla's refresh token is single use, so if the new one could not be saved it
+    would be lost and the car signed out."""
+    directory = os.path.dirname(TOKEN_FILE) or "."
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".probe.", dir=directory)
+        try:
+            os.write(fd, b"x")
+        finally:
+            os.close(fd)
+        os.replace(tmp, tmp + ".2")
+        os.unlink(tmp + ".2")
+        return True
+    except Exception:
+        return False
+
+
+_unsaved = {}       # tokens Tesla issued that the file refused: kept in memory, saved again at the next write
+
+
+def _refresh_access(refresh):
+    """Trade the refresh token for a new pair. Tesla refresh tokens may be single use,
+    so the token file is proven writable first, and the new pair is written before it is used.
+    Caller holds _tok_lock."""
+    if not _token_store_writable():
+        app.logger.error("token file not writable: refresh skipped so the single-use refresh token is not lost")
+        raise RuntimeError("token_store_unwritable")
+    _refresh_state["last_try"] = time.time()
+    form = {"grant_type": "refresh_token", "client_id": TESLA_CLIENT_ID, "refresh_token": refresh}
+    if TESLA_CLIENT_ID == "ownerapi":
+        form["scope"] = "openid email offline_access"
+    body = urllib.parse.urlencode(form).encode()
+    _, txt = _http(TESLA_TOKEN_URL, data=body,
+                   headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=15)
+    data = json.loads(txt)
+    access = data.get("access_token") or ""
+    if not _TOKEN_RE.fullmatch(access):
+        raise RuntimeError("refresh returned no access token")
+    new_refresh = data.get("refresh_token") or refresh
+    try:
+        _save_tokens(access, new_refresh)
+    except Exception:
+        _unsaved.update(access=access, refresh=new_refresh)     # never lose the new single-use token
+        app.logger.error("new tokens could not be saved; kept in memory")
+    return access
+
+
+def get_access(force_refresh=False):
+    """Current access token; refreshes it when a refresh token is known and the access
+    token is missing, expires within 5 minutes, or was just rejected (force_refresh)."""
+    with _tok_lock:
+        tok = _load_tokens()
+        access, refresh = tok["access"], tok["refresh"]
+        exp = _jwt_exp(access) if access else None
+        stale = not access or (exp is not None and exp - time.time() < 300)
+        # At most one refresh attempt a minute, so a dead refresh token is not hammered.
+        if refresh and (stale or force_refresh) and time.time() - _refresh_state["last_try"] > 60:
+            try:
+                access = _refresh_access(refresh)
+            except Exception as e:
+                app.logger.error("token refresh failed")   # keep a still-valid pasted token
+                if not access or (exp is not None and exp <= time.time()):
+                    if isinstance(e, urllib.error.HTTPError) and e.code in (400, 401, 403):
+                        raise RuntimeError("login_required")   # refresh token dead: sign in again
+                    raise
+        if not access:
+            raise RuntimeError("no Tesla access token")
+        return access
+
+
+def _month_used_locked():
+    """Calls made this UTC month. Loaded from CALLS_FILE on first use and again when the
+    month changes, so a restart does not hand out a fresh allowance. Caller holds _calls_lock."""
+    key = time.strftime("%Y-%m", time.gmtime())
+    if _month["key"] != key:
+        used = 0
+        try:
+            with open(CALLS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("month") == key and isinstance(data.get("used"), int):
+                used = max(0, data["used"])
+        except Exception:
+            pass
+        _month.update(key=key, used=used)
+    return _month["used"]
+
+
+def _take_call():
+    """Claim one Tesla API call under the hour and month caps. False = a cap is reached
+    (_calls["why"] says which). Every call counts, answered or not: Tesla bills every
+    status below 500. The month counter is saved before the call is made."""
+    with _calls_lock:
+        now = time.time()
+        day = time.strftime("%Y-%m-%d")
+        if _calls["day"] != day:
+            _calls.update(day=day, today=0)
+        recent = _calls["recent"]
+        while recent and now - recent[0] >= 3600:
+            recent.popleft()
+        used = _month_used_locked()
+        if used >= MAX_CALLS_PER_MONTH:
+            _calls["why"] = "month_cap"
+            return False
+        if len(recent) >= MAX_CALLS_PER_HOUR:
+            _calls["why"] = "call_cap"
+            return False
+        recent.append(now)
+        _calls["today"] += 1
+        _month["used"] = used + 1
+        try:
+            _atomic_write_json(CALLS_FILE, {"month": _month["key"], "used": _month["used"]})
+        except Exception:
+            app.logger.error("call counter not saved")   # still counted in memory
+        return True
+
+
+def _call_stats():
+    with _calls_lock:
+        now = time.time()
+        today = _calls["today"] if _calls["day"] == time.strftime("%Y-%m-%d") else 0
+        hour = sum(1 for t in _calls["recent"] if now - t < 3600)
+        used = _month_used_locked()
+        return {"today": today, "hour": hour, "cap": MAX_CALLS_PER_HOUR,
+                "month": used, "month_cap": MAX_CALLS_PER_MONTH,
+                "month_left": max(0, MAX_CALLS_PER_MONTH - used)}
+
+
+class CallCapReached(Exception):
+    def __init__(self, why="call_cap"):
+        super().__init__(why)
+        self.why = why
+
+
+def _tesla_get(path, access):
+    if not _take_call():
+        raise CallCapReached(_calls.get("why", "call_cap"))
+    return _http(API_HOST + path, headers={"Authorization": "Bearer " + access})
+
+
+@app.route("/api/usage")
+def api_usage():
+    """Tesla call counters. Costs no Tesla call."""
+    return jsonify({"ok": True, "calls": _call_stats()})
 
 
 def get_vin(access):
+    chosen = _load_tokens()["vin"]       # picked on the phone page; wins over the env VIN
+    if chosen:
+        return chosen
     if _vin_cache["vin"]:
         return _vin_cache["vin"]
-    vin = _load_default_vin_from_teslamate()
-    if vin:
-        _vin_cache["vin"] = vin
-        return vin
-    _, txt = _http(API_HOST + "/api/1/vehicles", headers={"Authorization": "Bearer " + access})
+    _, txt = _tesla_get("/api/1/vehicles", access)
     arr = json.loads(txt).get("response") or []
     if arr:
         _vin_cache["vin"] = arr[0]["vin"]
@@ -402,6 +552,13 @@ def _store_state(data):
     return data
 
 
+def _state_reply(data, status=200, **extra):
+    """State answers carry the Tesla call counter; errors stay a bare {ok, error}."""
+    if not data.get("ok"):
+        return jsonify(data), status
+    return jsonify({**data, **extra, "calls": _call_stats()}), status
+
+
 @app.route("/api/state")
 def api_state():
     now = time.time()
@@ -409,41 +566,46 @@ def api_state():
         cached = _state_cache["data"]
         age = now - _state_cache["ts"]
     if cached is not None and age < STATE_TTL:
-        return jsonify(cached)
+        return _state_reply(cached)
 
     # Only one request performs the Tesla API refresh. Other tabs receive a
     # recent stale value, or wait on a cold start and reuse the completed result.
     acquired = _state_refresh_lock.acquire(blocking=False)
     if not acquired:
         if cached is not None and age < STATE_STALE_TTL:
-            return jsonify(cached)
+            return _state_reply(cached)
         with _state_refresh_lock:
             pass
         with _state_lock:
             cached = _state_cache["data"]
             age = time.time() - _state_cache["ts"]
         if cached is not None and age < STATE_STALE_TTL:
-            return jsonify(cached)
-        return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+            return _state_reply(cached)
+        return _state_reply({"ok": False, "error": "upstream_unavailable"}, 502)
 
     try:
         access = get_access()
         vin = get_vin(access)
         if not vin:
-            return jsonify({"ok": False, "error": "no_vehicle"})
-        url = API_HOST + f"/api/1/vehicles/{vin}/vehicle_data?endpoints=" + urllib.parse.quote("vehicle_state")
+            return _state_reply({"ok": False, "error": "no_vehicle"})
+        path = f"/api/1/vehicles/{vin}/vehicle_data?endpoints=" + urllib.parse.quote("vehicle_state")
         try:
-            _, txt = _http(url, headers={"Authorization": "Bearer " + access})
+            try:
+                _, txt = _tesla_get(path, access)
+            except urllib.error.HTTPError as e:
+                if e.code != 401 or not _load_tokens()["refresh"]:
+                    raise
+                _, txt = _tesla_get(path, get_access(force_refresh=True))   # one retry after a refresh
         except urllib.error.HTTPError as e:
             if e.code in (408, 405):  # asleep / unavailable
-                return jsonify(_store_state({"ok": True, "online": False}))
+                return _state_reply(_store_state({"ok": True, "online": False}))
             if e.code == 401:
-                # TeslaMate may have refreshed after our short cache was filled.
-                _tm_access.update(token=None, ts=0.0)
+                return _state_reply({"ok": False, "error": "not_signed_in",
+                                     "updated": _load_tokens()["updated"]})
             raise
         vs = (json.loads(txt).get("response") or {}).get("vehicle_state") or {}
         mi = vs.get("media_info") or {}
-        return jsonify(_store_state({
+        return _state_reply(_store_state({
             "ok": True, "online": True,
             "playing": (mi.get("media_playback_status") == "Playing"),
             "status": mi.get("media_playback_status"),
@@ -455,13 +617,527 @@ def api_state():
             "duration": (mi.get("now_playing_duration") or 0) / 1000.0,
             "ts": time.time(),
         }))
-    except Exception:
-        app.logger.exception("state refresh failed")
+    except CallCapReached as cap:
+        if cached is not None:
+            return _state_reply(cached, capped=True, cap_reason=cap.why)
+        return _state_reply({"ok": False, "error": cap.why}, 429)
+    except Exception as e:
+        if str(e) == "token_store_unwritable":
+            return _state_reply({"ok": False, "error": "token_store_unwritable"}, 503)
+        if str(e) in ("login_required", "no Tesla access token"):
+            return _state_reply({"ok": False, "error": "not_signed_in", "updated": _load_tokens()["updated"]})
+        app.logger.error("state refresh failed: %s", type(e).__name__)   # never the token
         if cached is not None and age < STATE_STALE_TTL:
-            return jsonify(cached)
-        return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+            return _state_reply(cached)
+        return _state_reply({"ok": False, "error": "upstream_unavailable"}, 502)
     finally:
         _state_refresh_lock.release()
+
+
+# ---------------- Phone page: paste a new token (PIN protected) ----------------
+PIN_FAIL_LIMIT = 5            # wrong PINs tolerated per PIN_FAIL_WINDOW, for all callers together
+PIN_FAIL_WINDOW = 15 * 60
+
+
+def _token_page_enabled():
+    return len(TOKEN_PAGE_PIN) >= 6
+
+
+def _token_status():
+    tok = _load_tokens()
+    return {"configured": bool(tok["access"] or tok["refresh"]),
+            "expires_at": _jwt_exp(tok["access"]) if tok["access"] else None,
+            "has_refresh": bool(tok["refresh"]),
+            "vehicle": bool(tok["vin"] or FORCED_VIN), "updated": tok["updated"],
+            "store_writable": _token_store_writable()}
+
+
+def _json_body_with_pin(check_pin=True):
+    """(body, None) for a JSON object from someone allowed in, else (None, error response).
+    Allowed = a signed-in session, or the right PIN. Wrong PINs are counted per client address
+    (PIN_FAIL_LIMIT per PIN_FAIL_WINDOW), so a stranger locks only himself out, and a session
+    never needs the PIN. A right PIN also starts a session (the cookie)."""
+    if not _token_page_enabled():
+        return None, (jsonify({"ok": False, "error": "token_page_disabled"}), 404)
+    if not request.is_json:
+        return None, (jsonify({"ok": False, "error": "json_required"}), 415)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_input"}), 400)
+    if check_pin and not (LOGIN_REQUIRED and _has_session()):
+        now, ip = time.time(), _client_ip()
+        with _tok_lock:
+            fails = _pin_fails.setdefault(ip, collections.deque())
+            while fails and now - fails[0] >= PIN_FAIL_WINDOW:
+                fails.popleft()
+            if len(_pin_fails) > 1000:
+                for k in [k for k, v in _pin_fails.items() if not v]:
+                    del _pin_fails[k]
+            if len(fails) >= PIN_FAIL_LIMIT:
+                return None, (jsonify({"ok": False, "error": "too_many_attempts"}), 429)
+            pin = body.get("pin")
+            if not isinstance(pin, str) or not hmac.compare_digest(pin.encode(), TOKEN_PAGE_PIN.encode()):
+                fails.append(now)
+                return None, (jsonify({"ok": False, "error": "wrong_pin"}), 403)
+        if LOGIN_REQUIRED:
+            g.issue_session = True
+    return body, None
+
+
+@app.route("/api/token/status")
+def api_token_status():
+    authed = not LOGIN_REQUIRED or _has_session()
+    if not authed:      # a stranger learns only that the page exists
+        return jsonify({"ok": True, "enabled": _token_page_enabled(), "authed": False})
+    return jsonify({"ok": True, "enabled": _token_page_enabled(), "authed": True, **_token_status()})
+
+
+@app.route("/api/token", methods=["POST"])
+def api_token():
+    if not _token_page_enabled():
+        return jsonify({"ok": False, "error": "token_page_disabled"}), 404
+    body, err = _json_body_with_pin()
+    if err:
+        return err
+    kind = body.get("kind")
+    token = body.get("token")
+    token = "".join(token.split()) if isinstance(token, str) else ""
+    if kind not in ("access", "refresh") or not _TOKEN_RE.fullmatch(token):
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    try:
+        with _tok_lock:
+            if kind == "access":
+                _save_tokens(token, _load_tokens()["refresh"])
+            else:
+                _refresh_access(token)      # proves the refresh token works and stores the new pair
+    except Exception:
+        app.logger.error("token update failed (%s)", kind)
+        return jsonify({"ok": False, "error": "refresh_failed" if kind == "refresh" else "storage_unavailable"}), 502
+    with _state_lock:
+        _state_cache.update(data=None, ts=0.0)
+    return jsonify({"ok": True, **_token_status()})
+
+
+@app.route("/token")
+def token_page():
+    return Response(TOKEN_HTML, mimetype="text/html")
+
+
+@app.route("/api/token/qr.svg")
+def token_qr():
+    """QR code of the /token page URL, made locally. The page sends its own URL so a
+    path prefix added by a reverse proxy is kept; only an http(s) .../token URL is drawn."""
+    url = (request.args.get("u") or "").strip()
+    parts = urllib.parse.urlsplit(url)
+    hosts = {request.host, request.headers.get("X-Forwarded-Host", "").split(",")[-1].strip()} if TRUST_PROXY else {request.host}
+    if (len(url) > 300 or parts.scheme not in ("http", "https") or parts.netloc not in hosts
+            or not parts.path.endswith("/token") or parts.fragment
+            or (parts.query and not re.fullmatch(r"pair=[A-Za-z0-9_-]{6,40}", parts.query))):
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    out = io.BytesIO()
+    qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(out)
+    return Response(out.getvalue(), mimetype="image/svg+xml")
+
+
+# ---------------- Login for the page and every API (car signs in once by QR) ----------------
+# Everything except /healthz and the sign-in routes below needs the `hub_session` cookie.
+# The car gets it by showing a pairing QR code that a phone approves (PIN, or an already
+# signed-in phone); the cookie then lasts SESSION_DAYS, so nobody types in the car.
+# Wrong PINs are counted per client address, so a stranger cannot lock the owner out, and an
+# already signed-in phone never needs the PIN.
+SESSION_COOKIE = "hub_session"
+SESSION_DAYS = 180
+MAX_SESSIONS = 20
+PAIR_TTL = 10 * 60
+PAIR_MAX_PENDING = 10
+PAIR_STARTS_PER_HOUR = 30
+_sess_lock = threading.Lock()
+_sessions = None            # sha256(token) -> {"created": ts}; loaded from SESSIONS_FILE on first use
+_pairs = {}                 # pairing code -> {"poll": sha256(secret), "created": ts, "approved": bool}
+_pair_starts = {}           # client address -> deque of start times
+
+# Reachable without a session. Each of them is harmless on its own: static pages, PIN-checked
+# routes, routes that need the secret `sid`/pairing secret, or Tesla's redirect carrying `state`.
+OPEN_PATHS = {"/healthz", "/token", "/api/token/status", "/api/token/qr.svg", "/api/token",
+              "/api/auth/pair/start", "/api/auth/pair/poll", "/api/auth/pair/approve", "/api/auth/login",
+              "/api/login/start", "/api/login/finish", "/api/login/vehicles", "/api/login/vehicle",
+              "/auth/tesla/callback"}
+
+
+def _client_ip():
+    """Address used for PIN and pairing limits. Behind one reverse proxy (TRUST_PROXY=1) the
+    last X-Forwarded-For entry, the one the proxy added, is the real client."""
+    if TRUST_PROXY:
+        last = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        if last:
+            return last
+    return request.remote_addr or "?"
+
+
+def _is_https():
+    return request.is_secure or (TRUST_PROXY and request.headers.get("X-Forwarded-Proto", "") == "https")
+
+
+def _sha(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def _sessions_loaded():
+    """Caller holds _sess_lock."""
+    global _sessions
+    if _sessions is None:
+        _sessions = {}
+        try:
+            with open(SESSIONS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _sessions = {k: v for k, v in data.items() if isinstance(v, dict) and isinstance(v.get("created"), (int, float))}
+        except Exception:
+            pass
+    return _sessions
+
+
+def _session_create():
+    token = secrets.token_urlsafe(32)
+    with _sess_lock:
+        sessions = _sessions_loaded()
+        now = time.time()
+        for k in [k for k, v in sessions.items() if now - v["created"] > SESSION_DAYS * 86400]:
+            del sessions[k]
+        while len(sessions) >= MAX_SESSIONS:
+            del sessions[min(sessions, key=lambda k: sessions[k]["created"])]
+        sessions[_sha(token)] = {"created": now}
+        try:
+            _atomic_write_json(SESSIONS_FILE, sessions)
+        except Exception:
+            app.logger.error("sessions not saved")      # the session still works until a restart
+    return token
+
+
+def _has_session():
+    if "has_session" not in g:
+        tok = request.cookies.get(SESSION_COOKIE, "")
+        ok = False
+        if tok and len(tok) < 200:
+            with _sess_lock:
+                rec = _sessions_loaded().get(_sha(tok))
+            ok = bool(rec) and time.time() - rec["created"] <= SESSION_DAYS * 86400
+        g.has_session = ok
+    return g.has_session
+
+
+@app.before_request
+def _require_login():
+    if not LOGIN_REQUIRED or request.path in OPEN_PATHS or _has_session():
+        return None
+    if request.path in ("/", "/index.html") and request.method == "GET":
+        return Response(LOGIN_HTML, mimetype="text/html", headers={"Cache-Control": "no-store"})
+    return jsonify({"ok": False, "error": "login_required"}), 401
+
+
+@app.after_request
+def _issue_session_cookie(response):
+    if g.get("issue_session"):
+        response.set_cookie(SESSION_COOKIE, _session_create(), max_age=SESSION_DAYS * 86400, httponly=True,
+                            samesite="Lax", secure=_is_https(), path="/")
+    return response
+
+
+def _pair_get(pid):
+    """Pending pairing `pid`, expired ones dropped. Caller holds _login_lock."""
+    now = time.time()
+    for k in [k for k, v in _pairs.items() if now - v["created"] > PAIR_TTL]:
+        del _pairs[k]
+    return _pairs.get(pid) if isinstance(pid, str) else None
+
+
+@app.route("/api/auth/pair/start", methods=["POST"])
+def api_pair_start():
+    """The car asks for a pairing code to show as a QR code; `poll` is its private secret."""
+    if not _token_page_enabled():
+        return jsonify({"ok": False, "error": "token_page_disabled"}), 404
+    ip, now = _client_ip(), time.time()
+    with _login_lock:
+        q = _pair_starts.setdefault(ip, collections.deque())
+        while q and now - q[0] > 3600:
+            q.popleft()
+        if len(q) >= PAIR_STARTS_PER_HOUR:
+            return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+        q.append(now)
+        if len(_pair_starts) > 1000:
+            _pair_starts.clear()
+        _pair_get("")
+        while len(_pairs) >= PAIR_MAX_PENDING:
+            del _pairs[min(_pairs, key=lambda k: _pairs[k]["created"])]
+        pid, poll = secrets.token_urlsafe(6), secrets.token_urlsafe(32)
+        _pairs[pid] = {"poll": _sha(poll), "created": now, "approved": False}
+    return jsonify({"ok": True, "pid": pid, "poll": poll, "ttl": PAIR_TTL})
+
+
+@app.route("/api/auth/pair/approve", methods=["POST"])
+def api_pair_approve():
+    """The phone approves a pairing code: with the PIN, or with its own session."""
+    body, err = _json_body_with_pin()
+    if err:
+        return err
+    with _login_lock:
+        pair = _pair_get(body.get("pid"))
+        if pair is None:
+            return jsonify({"ok": False, "error": "login_expired"}), 403
+        pair["approved"] = True
+    return jsonify({"ok": True})
+
+
+@app.route("/api/auth/pair/poll", methods=["POST"])
+def api_pair_poll():
+    body = request.get_json(silent=True) if request.is_json else None
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    with _login_lock:
+        pair = _pair_get(body.get("pid"))
+        secret = body.get("poll")
+        if pair is None or not isinstance(secret, str) or not hmac.compare_digest(pair["poll"], _sha(secret)):
+            return jsonify({"ok": False, "error": "login_expired"}), 403
+        if not pair["approved"]:
+            return jsonify({"ok": True, "approved": False})
+        del _pairs[body["pid"]]
+    g.issue_session = True
+    return jsonify({"ok": True, "approved": True})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    """PIN straight to a session (a phone or PC; the car can use it too if you do not mind typing)."""
+    body, err = _json_body_with_pin()
+    if err:
+        return err
+    g.issue_session = True
+    return jsonify({"ok": True})
+
+
+LOGIN_HTML = (Path(__file__).with_name("static") / "login.html").read_text(encoding="utf-8")
+
+
+# ---------------- Phone sign-in: car QR -> phone -> Tesla login -> tokens on the server ----------------
+# Tesla's own login page handles the password; this server only ever sees the one-time
+# authorization code and the tokens it is traded for. The PIN is checked once, at
+# /api/login/start; the random `sid` it returns then stands for "PIN passed" for 15 minutes.
+LOGIN_TTL = 15 * 60
+LOGIN_MAX_PENDING = 5
+_logins = {}          # sid -> {"verifier", "created", "access", "vehicles"}
+_login_lock = threading.Lock()
+
+
+def _fleet_login():
+    return bool(TESLA_CLIENT_SECRET and TESLA_REDIRECT_URI and TESLA_CLIENT_ID != "ownerapi")
+
+
+def _login_redirect_uri():
+    return TESLA_REDIRECT_URI if _fleet_login() else OWNER_REDIRECT_URI
+
+
+def _login_get(sid):
+    """The pending login for `sid`, or None. Expired ones are dropped. Caller holds _login_lock."""
+    now = time.time()
+    for k in [k for k, v in _logins.items() if now - v["created"] > LOGIN_TTL]:
+        del _logins[k]
+    return _logins.get(sid) if isinstance(sid, str) else None
+
+
+def _pkce_pair():
+    verifier = secrets.token_urlsafe(64)[:86]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    return verifier, challenge
+
+
+def _login_exchange(code, verifier):
+    """Trade an authorization code for tokens (stored by the caller). Raises on failure."""
+    form = {"grant_type": "authorization_code", "client_id": TESLA_CLIENT_ID, "code": code,
+            "redirect_uri": _login_redirect_uri(), "code_verifier": verifier}
+    if _fleet_login():
+        form["client_secret"] = TESLA_CLIENT_SECRET
+        form["audience"] = API_HOST
+    _, txt = _http(TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
+                   headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=15)
+    data = json.loads(txt)
+    access, refresh = data.get("access_token") or "", data.get("refresh_token") or ""
+    if not _TOKEN_RE.fullmatch(access) or not _TOKEN_RE.fullmatch(refresh):
+        raise RuntimeError("login returned no tokens")
+    return access, refresh
+
+
+def _login_finish_code(sid, code):
+    """Exchange `code` for the pending login `sid` and store the tokens at once: Tesla
+    invalidates the account's older refresh token as soon as a new one exists."""
+    with _login_lock:
+        pending = _login_get(sid)
+        verifier = pending["verifier"] if pending else None
+    if not verifier:
+        return "login_expired"
+    try:
+        access, refresh = _login_exchange(code, verifier)
+        with _tok_lock:
+            _save_tokens(access, refresh, vin="")
+    except Exception as e:
+        app.logger.error("login exchange failed: %s", type(e).__name__)   # never the code or tokens
+        return "login_failed"
+    with _login_lock:
+        pending = _login_get(sid)
+        if pending:
+            pending.update(access=access, vehicles=None)
+    _vin_cache["vin"] = FORCED_VIN or None
+    with _state_lock:
+        _state_cache.update(data=None, ts=0.0)
+    return None
+
+
+@app.route("/api/login/start", methods=["POST"])
+def api_login_start():
+    body, err = _json_body_with_pin()
+    if err:
+        return err
+    verifier, challenge = _pkce_pair()
+    sid = secrets.token_urlsafe(24)
+    with _login_lock:
+        _login_get("")                                   # drop expired
+        while len(_logins) >= LOGIN_MAX_PENDING:
+            del _logins[min(_logins, key=lambda k: _logins[k]["created"])]
+        _logins[sid] = {"verifier": verifier, "created": time.time(), "access": "", "vehicles": None}
+    scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if _fleet_login()
+                            else "openid email offline_access")
+    q = {"client_id": TESLA_CLIENT_ID, "redirect_uri": _login_redirect_uri(), "response_type": "code",
+         "scope": scope, "state": sid, "code_challenge": challenge, "code_challenge_method": "S256",
+         "locale": "en-US", "prompt": "login"}
+    return jsonify({"ok": True, "sid": sid, "mode": "redirect" if _fleet_login() else "paste",
+                    "url": TESLA_AUTH_URL + "?" + urllib.parse.urlencode(q)})
+
+
+def _code_from_paste(text, sid):
+    """The `code` out of the address Tesla's login ended on (or a bare code). None if the
+    text is not that, or carries a `state` of some other login."""
+    text = (text or "").strip()
+    if len(text) > 4096:
+        return None
+    if "code=" in text:
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query)
+        code = (q.get("code") or [""])[0]
+        state = (q.get("state") or [sid])[0]
+        if state != sid:
+            return None
+    else:
+        code = text
+    return code if re.fullmatch(r"[A-Za-z0-9._~-]{10,2048}", code) else None
+
+
+@app.route("/api/login/finish", methods=["POST"])
+def api_login_finish():
+    """Owner-API mode: the phone pastes the address Tesla's login ended on."""
+    body, err = _json_body_with_pin(check_pin=False)
+    if err:
+        return err
+    sid = body.get("sid")
+    with _login_lock:
+        known = _login_get(sid) is not None
+    if not known:
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    code = _code_from_paste(body.get("url"), sid)
+    if not code:
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    failed = _login_finish_code(sid, code)
+    if failed:
+        return jsonify({"ok": False, "error": failed}), 502 if failed == "login_failed" else 403
+    return jsonify({"ok": True, **_token_status()})
+
+
+@app.route("/auth/tesla/callback")
+def auth_tesla_callback():
+    """Fleet API mode: Tesla sends the browser here. Back to the phone page afterwards."""
+    sid = request.args.get("state", "")
+    code = request.args.get("code", "")
+    if not (_fleet_login() and code and re.fullmatch(r"[A-Za-z0-9._~-]{10,2048}", code)):
+        return Response("Sign-in failed. Close this page and try again.", 400, mimetype="text/plain")
+    failed = _login_finish_code(sid, code)
+    if failed:
+        return Response("Sign-in failed (%s). Close this page and try again." % failed, 400, mimetype="text/plain")
+    resp = Response("", 302)
+    resp.headers["Location"] = "../../token"      # this route is two levels deep, so this is the /token page
+    return resp
+
+
+def _list_vehicles(sid):
+    """[{id, name}] for the pending login, one Tesla call (cached for the login's life)."""
+    with _login_lock:
+        pending = _login_get(sid)
+        if pending is None or not pending["access"]:
+            return None
+        if pending["vehicles"] is not None:
+            return pending["vehicles"]
+        access = pending["access"]
+    _, txt = _tesla_get("/api/1/vehicles", access)
+    cars = []
+    for v in (json.loads(txt).get("response") or []):
+        if isinstance(v, dict) and re.fullmatch(r"[A-Z0-9]{17}", str(v.get("vin") or "")):
+            cars.append({"id": v["vin"], "name": str(v.get("display_name") or "Tesla")[:40],
+                         "tail": v["vin"][-4:]})
+    with _login_lock:
+        pending = _login_get(sid)
+        if pending is not None:
+            pending["vehicles"] = cars
+    return cars
+
+
+def _choose_vehicle(sid, vin):
+    with _tok_lock:
+        tok = _load_tokens()
+        _save_tokens(tok["access"], tok["refresh"], vin=vin)
+    _vin_cache["vin"] = vin
+    with _state_lock:
+        _state_cache.update(data=None, ts=0.0)
+    with _login_lock:
+        _logins.pop(sid, None)
+
+
+@app.route("/api/login/vehicles", methods=["POST"])
+def api_login_vehicles():
+    """After sign-in: the account's cars. A single car is chosen at once; with several the
+    phone picks one through /api/login/vehicle."""
+    body, err = _json_body_with_pin(check_pin=False)
+    if err:
+        return err
+    sid = body.get("sid")
+    try:
+        cars = _list_vehicles(sid)
+    except CallCapReached as cap:
+        return jsonify({"ok": False, "error": cap.why}), 429
+    except Exception as e:
+        app.logger.error("vehicle list failed: %s", type(e).__name__)
+        return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+    if cars is None:
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    if not cars:
+        return jsonify({"ok": False, "error": "no_vehicle"}), 404
+    if len(cars) == 1:
+        _choose_vehicle(sid, cars[0]["id"])
+        return jsonify({"ok": True, "chosen": cars[0]["name"], "vehicles": []})
+    return jsonify({"ok": True, "chosen": None, "vehicles": cars})
+
+
+@app.route("/api/login/vehicle", methods=["POST"])
+def api_login_vehicle():
+    body, err = _json_body_with_pin(check_pin=False)
+    if err:
+        return err
+    sid, vin = body.get("sid"), body.get("id")
+    with _login_lock:
+        pending = _login_get(sid)
+        cars = pending["vehicles"] if pending else None
+    if cars is None:
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    car = next((c for c in cars if c["id"] == vin), None)
+    if car is None:
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    _choose_vehicle(sid, car["id"])
+    return jsonify({"ok": True, "chosen": car["name"]})
 
 
 # ---------------- Lyrics providers and matching ----------------
@@ -574,8 +1250,183 @@ def _kana_romaji(s):
     return ''.join(out)
 
 
+_HANGUL = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
+_NATIVE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
+
+
+def has_native(s):
+    """Any CJK ideograph, kana or hangul: text a Latin-only search would not match."""
+    return bool(_NATIVE.search(s or ""))
+
+
+def _fold(s):
+    """Lower-case, full/half-width folded, katakana as hiragana, Traditional as Simplified."""
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    return _t2s(_kata_to_hira(s))
+
+
 def _norm_title(s):
-    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", _t2s((s or "").lower()))
+    return re.sub(r"[^a-z0-9\u3040-\u309f\u3400-\u9fff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]+", "", _fold(s))
+
+
+# Revised Romanization of Hangul, with the common sound changes (liaison, final-sound
+# neutralisation, nasalisation, l/n). Approximate: it is used to compare names and to show
+# a reading, not as a dictionary.
+_RR_L = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"]
+_RR_V = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi",
+         "yu", "eu", "ui", "i"]
+_RR_T = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t",
+         "ng", "t", "t", "k", "t", "p", "t"]
+_RR_T_CARRY = {1: 0, 2: 1, 4: 2, 7: 3, 8: 5, 16: 6, 17: 7, 19: 9, 20: 10, 22: 12, 23: 14, 24: 15, 25: 16,
+               26: 17, 27: 18}     # final jamo index -> the initial index it becomes before a vowel (ㅇ)
+
+
+def hangul_rr(s):
+    out, syl = [], []
+    for ch in unicodedata.normalize("NFC", s or ""):
+        o = ord(ch) - 0xAC00
+        syl.append((o // 588, (o % 588) // 28, o % 28) if 0 <= o < 11172 else ch)
+    for i, a in enumerate(syl):
+        if isinstance(a, str):
+            out.append(a)
+            continue
+        lead, vowel, tail = a
+        prev = syl[i - 1] if i and not isinstance(syl[i - 1], str) else None
+        nxt = syl[i + 1] if i + 1 < len(syl) and not isinstance(syl[i + 1], str) else None
+        if prev and prev[2] in _RR_T_CARRY and lead == 11 and prev[2] != 21:
+            lead = _RR_T_CARRY[prev[2]]          # liaison: 한국어 -> han-gu-geo
+        if prev and prev[2] == 8 and lead == 2:
+            lead = 5                              # l+n -> ll
+        if prev and prev[2] in (1, 7, 17) and lead in (2, 6):
+            pass                                  # nasalisation is applied on the final below
+        final = _RR_T[tail]
+        if nxt and tail:
+            nl = nxt[0]
+            if nl == 11 and tail != 21 and tail in _RR_T_CARRY:
+                final = ""                        # the final moves to the next syllable
+            elif final in ("k", "t", "p") and nl in (2, 6):
+                final = {"k": "ng", "t": "n", "p": "m"}[final]
+            elif final == "n" and nl == 5:
+                final = "l"
+            elif final == "l" and nl == 2:
+                final = "l"
+        out.append(_RR_L[lead] + _RR_V[vowel] + final)
+    return "".join(out)
+
+
+def _jp_words(s):
+    """[(surface, hiragana reading, is_particle, joins_previous)] for Japanese text; [] without fugashi."""
+    if not _tagger or not s:
+        return []
+    with _furi_lock:
+        words = list(_tagger(s))
+    out = []
+    for w in words:
+        if not w.surface:
+            continue
+        kana = getattr(w.feature, "kana", None)
+        read = _kata_to_hira(kana) if kana and _KANJI.search(w.surface) else _kata_to_hira(w.surface)
+        pos1, pos2 = getattr(w.feature, "pos1", ""), getattr(w.feature, "pos2", "")
+        out.append((w.surface, read, pos1 == "助詞",
+                    pos1 in ("助動詞", "接尾辞") or pos2 in ("接続助詞", "非自立可能")))
+    return out
+
+
+_HEP = dict(zip(
+    "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔぁぃぅぇぉゎ",
+    ("a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo "
+     "ya yu yo ra ri ru re ro wa o n ga gi gu ge go za ji zu ze zo da ji zu de do ba bi bu be bo "
+     "pa pi pu pe po vu a i u e o wa").split()))
+_SMALL_Y = {"ゃ": "a", "ゅ": "u", "ょ": "o"}
+_SMALL_V = {"ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o"}
+_Y_BASE = {"き": "ky", "し": "sh", "ち": "ch", "に": "ny", "ひ": "hy", "み": "my", "り": "ry", "ぎ": "gy",
+           "じ": "j", "ぢ": "j", "び": "by", "ぴ": "py"}
+_V_BASE = {"ふ": "f", "て": "t", "で": "d", "う": "w", "し": "sh", "じ": "j", "ち": "ch", "ゔ": "v"}
+
+
+def kana_to_romaji(hira):
+    """Hepburn-style romaji (no macrons: long vowels are written out) from hiragana/katakana."""
+    s = _kata_to_hira(hira or "")
+    out, i, double = [], 0, False
+    while i < len(s):
+        ch, nx = s[i], s[i + 1] if i + 1 < len(s) else ""
+        step = 1
+        if ch == "っ":
+            double = True
+            i += 1
+            continue
+        if ch == "ー":
+            m = re.search(r"[aiueo]$", "".join(out))
+            piece = m.group(0) if m else ""
+        elif ch in _Y_BASE and nx in _SMALL_Y:
+            base = _Y_BASE[ch]
+            piece, step = (base + _SMALL_Y[nx]) if base[-1] != "y" else (base + _SMALL_Y[nx]), 2
+        elif ch in _V_BASE and nx in _SMALL_V:
+            piece, step = _V_BASE[ch] + _SMALL_V[nx], 2
+        elif ch == "ん":
+            piece = "n" + ("'" if nx and nx in "あいうえおやゆよ" else "")
+        else:
+            piece = _HEP.get(ch, ch)
+        if double and piece and piece[0].isalpha() and piece[0] not in "aiueo":
+            piece = ("t" if piece.startswith("ch") else piece[0]) + piece
+        double = False
+        out.append(piece)
+        i += step
+    return "".join(out)
+
+
+_PARTICLE = {"は": "wa", "へ": "e", "を": "o"}
+
+
+def romanize_japanese(text):
+    """Word-spaced romaji of one Japanese line; Latin, digits and punctuation pass through."""
+    segs = []                       # [text, is_kana_reading]; tokens that cannot stand alone are glued on
+    for surf, read, particle, joins in _jp_words(text):
+        if particle and surf in _PARTICLE:
+            segs.append([_PARTICLE[surf], False])
+        elif has_kana(read) or _KANJI.search(read):
+            glue = segs and segs[-1][1] and (joins or read[0] in "ゃゅょぁぃぅぇぉゎっー"
+                                             or segs[-1][0].endswith("っ"))
+            if glue:
+                segs[-1][0] += read
+            else:
+                segs.append([read, True])
+        else:
+            segs.append([surf, False])
+    out = [kana_to_romaji(s) if kana else s for s, kana in segs]
+    return re.sub(r"\s+", " ", " ".join(out)).strip()
+
+
+def romanize_korean(text):
+    """Revised Romanization of the hangul in a line; other characters are kept."""
+    return re.sub(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]+", lambda m: hangul_rr(m.group(0)), text or "")
+
+
+def _latin_form(s):
+    """Letters-and-digits Latin form of a name in any script, for cross-script comparison
+    ('白日' ~ 'hakujitsu', '봄날' ~ 'bomnal'). Chinese-only text gets a Japanese reading
+    that matches nothing Latin, which is harmless."""
+    s = unicodedata.normalize("NFKC", s or "")
+    if _HANGUL.search(s):
+        s = hangul_rr(s)
+    elif has_kana(s) or _KANJI.search(s):
+        s = romanize_japanese(s) or s
+    s = s.lower()
+    for a, b in (("ou", "o"), ("oo", "o"), ("uu", "u"), ("shi", "si"), ("chi", "ti"), ("tsu", "tu"),
+                 ("fu", "hu"), ("ji", "zi"), ("sh", "s"), ("ch", "c")):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def cross_script_match(a, b):
+    """True when two names are one word in two scripts (one Latin/romanized, the other
+    kana, kanji or hangul), by fuzzy match of their Latin forms."""
+    if has_native(a) == has_native(b):
+        return False        # same script: the normal comparison covers it
+    la, lb = _latin_form(a), _latin_form(b)
+    if min(len(la), len(lb)) < 4:
+        return la == lb and len(la) >= 2
+    return la == lb or difflib.SequenceMatcher(None, la, lb).ratio() >= 0.8
 
 
 def title_matches(want, got):
@@ -644,7 +1495,18 @@ def search_lrclib(title, artist, duration, limit=5):
 
 
 def _norm_words(s):
-    return set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", (s or "").lower()))
+    return set(re.findall(r"[a-z0-9\u3040-\u309f\u3400-\u9fff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]+", _fold(s)))
+
+
+_ARTIST_SPLIT = re.compile(r"\s*(?:,|;|&|/|、|×|\bx\b|\bfeat\.?|\bft\.?|\bwith\b|\band\b)\s*", re.I)
+
+
+def _artist_parts(s):
+    """Individual artist names in a credit line, brackets stripped ('IVE (아이브)' -> IVE, 아이브)."""
+    parts = []
+    for chunk in re.split(r"[()（）]", s or ""):
+        parts += [p.strip() for p in _ARTIST_SPLIT.split(chunk) if p and p.strip()]
+    return parts
 
 
 def _candidate_score(title, artist, duration, item, index=0):
@@ -686,7 +1548,10 @@ def _title_match(qt, ct):
     # matches "Only One" (the full form is kept too).
     qs = {_norm_title(qt), _norm_title(_strip_suffix(qt))} - {""}
     cs = {_norm_title(ct), _norm_title(_strip_suffix(ct))} - {""}
-    return any(hit(a, b) for a in qs for b in cs)
+    if any(hit(a, b) for a in qs for b in cs):
+        return True
+    # romanized query vs native candidate (or the reverse): "Yoru ni Kakeru" ~ 夜に駆ける
+    return any(cross_script_match(a, b) for a in {qt, _strip_suffix(qt)} for b in {ct, _strip_suffix(ct)})
 
 
 def _artist_match(qartist, cartist, aliases):
@@ -702,6 +1567,9 @@ def _artist_match(qartist, cartist, aliases):
                 return True
         an = re.sub(r"[^a-z0-9]", "", a2)            # romanized alias vs katakana artist
         if len(an) >= 4 and cand_romaji and (an in cand_romaji or cand_romaji in an):
+            return True
+        # same name in another script: "Kenshi Yonezu" / "米津玄師", "IU" / "아이유"
+        if any(cross_script_match(x, y) for x in _artist_parts(a) for y in _artist_parts(cartist)):
             return True
     return False
 
@@ -810,12 +1678,12 @@ def artist_query_aliases(artist):
     aliases = [artist]
     # Generic Apple Music case: English artist name, Chinese song catalog.
     # NetEase search for the artist usually exposes the local Chinese spelling.
-    if artist and not has_cjk(artist):
+    if artist and not has_native(artist):
         try:
             for s in _netease_raw_search(artist, limit=6):
                 for a in s.get("artists") or []:
                     name = a.get("name") or ""
-                    if has_cjk(name):
+                    if has_native(name):
                         aliases.append(name)
         except Exception:
             pass
@@ -832,7 +1700,8 @@ def _netease_raw_search(query, limit=8):
     return (json.loads(txt).get("result") or {}).get("songs") or []
 
 
-_ITUNES_STORES = ["HK", "TW", "CN"]
+_ITUNES_STORES = ["HK", "TW", "CN", "JP", "KR"]
+_ITUNES_LANG = {"JP": "ja_jp", "KR": "ko_kr"}      # other stores: zh_CN
 _INSTRUMENTAL = re.compile(
     r"(钢琴|鋼琴|piano|纯音乐|純音樂|instrumental|karaoke|伴奏|cover|八音盒|music box|"
     r"吉他|guitar|口琴|萨克斯|薩克斯|古筝|古箏|二胡|笛子|remix|dj)", re.I)
@@ -847,7 +1716,7 @@ _auto_cache = BoundedTTLCache(512, 24 * 3600)
 
 def _itunes_search(term, country, limit=8, timeout=6):
     p = urllib.parse.urlencode({"term": term, "entity": "song", "country": country,
-                                "limit": limit, "lang": "zh_CN"})
+                                "limit": limit, "lang": _ITUNES_LANG.get(country, "zh_CN")})
     try:
         _, txt = _http("https://itunes.apple.com/search?" + p,
                        headers={"User-Agent": "tesla-hub-lyrics (+https://github.com/lyp04/tesla-hub)"}, timeout=timeout)
@@ -865,7 +1734,7 @@ def recover_native_meta(title, artist, duration=None, limit=4):
     # A duration is required to anchor the cross-storefront join; without it the
     # match is too weak (it made English songs latch onto unrelated same-length
     # Chinese tracks).
-    if not title or has_cjk(title) or not duration:
+    if not title or has_native(title) or not duration:
         return []
     ck = (_latin_key(title), _latin_key(artist), int(duration) // 2)
     cached = _native_cache.get(ck)
@@ -875,7 +1744,9 @@ def recover_native_meta(title, artist, duration=None, limit=4):
     results = []
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(_ITUNES_STORES)) as ex:
-            for rs in ex.map(lambda c: _itunes_search(term, c), _ITUNES_STORES):
+            for country, rs in zip(_ITUNES_STORES, ex.map(lambda c: _itunes_search(term, c), _ITUNES_STORES)):
+                for r in rs:
+                    r["_country"] = country
                 results.extend(rs)
     except Exception:
         results = []
@@ -883,9 +1754,9 @@ def recover_native_meta(title, artist, duration=None, limit=4):
     scored = {}
     for r in results:
         tn = (r.get("trackName") or "").strip()
-        if not has_cjk(tn):
-            continue
         an = (r.get("artistName") or "").strip()
+        if not (has_native(tn) or has_native(an)):
+            continue            # nothing native to recover (title may stay Latin: "Lemon" by 米津玄師)
         if _COMPILATION.search(tn) or _COMPILATION.search(an):
             continue   # playlist / compilation / cover entry — not the original track
         dur = (r.get("trackTimeMillis") or 0) / 1000.0
@@ -894,9 +1765,17 @@ def recover_native_meta(title, artist, duration=None, limit=4):
         score = 50 - abs(dur - float(duration)) * 4
         if _INSTRUMENTAL.search(tn):
             score -= 45
-        if awant and (awant & _norm_words(an)):
+        artist_ok = bool(awant and (awant & _norm_words(an))) or cross_script_match(artist, an)
+        if artist_ok:
             score += 20   # romanized artist tokens line up (typical for English artists)
-        pair = (tn, an if has_cjk(an) else artist)
+        if r.get("_country") in ("JP", "KR"):
+            # Japanese and Korean storefronts hold many same-length unrelated tracks: demand
+            # a title or artist link, not just the duration.
+            qn = _norm_title(title)
+            if not (artist_ok or cross_script_match(title, tn) or qn == _norm_title(tn)
+                    or (len(qn) >= 4 and qn in _norm_title(tn))):     # "봄날 (Spring Day)"
+                continue
+        pair = (tn, an if has_native(an) else artist)
         if score > scored.get(pair, -1e9):
             scored[pair] = score
     out = [p for p, s in sorted(scored.items(), key=lambda kv: kv[1], reverse=True) if s > 0][:limit]
@@ -1334,7 +2213,7 @@ def _mxm_match_score(title, artist, duration, tr):
     score = 0.0
     nt_w, nt_g = _norm_title(title), _norm_title(tr.get("track_name") or "")
     if nt_w and nt_g:
-        if nt_w == nt_g:
+        if nt_w == nt_g or cross_script_match(title, tr.get("track_name") or ""):
             score += 45
         elif nt_w in nt_g or nt_g in nt_w:
             score += 10
@@ -1342,7 +2221,9 @@ def _mxm_match_score(title, artist, duration, tr):
             score -= 30
     aw, ag = _norm_words(artist), _norm_words(tr.get("artist_name") or "")
     if aw and ag:
-        score += 18 if (aw & ag) else -6   # Apple often romanizes the artist
+        same = (aw & ag) or any(cross_script_match(x, y) for x in _artist_parts(artist)
+                                for y in _artist_parts(tr.get("artist_name") or ""))
+        score += 18 if same else -6        # Apple often romanizes the artist
     d = tr.get("track_length") or 0
     if duration and d:
         score += max(-12, 24 - abs(float(d) - float(duration)) * 2)
@@ -1482,7 +2363,7 @@ def get_lyrics(title, artist, duration, source):
     #    ones, and the instrumental verdict.
     used, lines, inst = probe(title, artist)
     if not inst and not lines:
-        natives = recover_native_meta(title, artist, duration)[:2] if (title and not has_cjk(title) and duration) else []
+        natives = recover_native_meta(title, artist, duration)[:2] if (title and not has_native(title) and duration) else []
         if natives:
             # 2a) Apple romanized/translated a CJK title -> try the recovered name(s).
             #     Skip the wasted other-source pass on the (useless) translated title.
@@ -1494,6 +2375,9 @@ def get_lyrics(title, artist, duration, source):
                 if ls:
                     used, lines = u, ls
                     break
+            if not inst and not lines:
+                # the recovered name did not help: still try the names Apple/YouTube gave
+                used, lines = _try_sources(title, artist, duration, rest)
         else:
             # 2b) No native recovery (English / Japanese-romaji / CJK title): other sources.
             used, lines = _try_sources(title, artist, duration, rest)
@@ -1755,6 +2639,17 @@ def api_candidates():
     return jsonify({"ok": True, "candidates": cand[:12], "aliases": [nt for nt, _ in natives]})
 
 
+def romanize_lines(lines):
+    """Per-line romanization (Japanese romaji, Korean Revised Romanization) aligned to `lines`,
+    or None when the track has no kana or hangul. Local libraries only, no network."""
+    texts = [t for _, t in lines]
+    if any(_HANGUL.search(t or "") for t in texts):
+        return [romanize_korean(t) if _HANGUL.search(t or "") else "" for t in texts]
+    if _tagger and any(has_kana(t) for t in texts):
+        return [romanize_japanese(t) if has_kana(t) or _KANJI.search(t or "") else "" for t in texts]
+    return None
+
+
 @app.route("/api/lyrics")
 @_limit_expensive
 def api_lyrics():
@@ -1770,7 +2665,8 @@ def api_lyrics():
         and is_chinese_lyrics([t for _, t in lines]))
     return jsonify({"ok": True, "found": bool(lines), "instrumental": used == "instrumental",
                     "source": used, "lines": lines, "translatable": translatable,
-                    "furigana": furigana_lines(lines) if lines else None})
+                    "furigana": furigana_lines(lines) if lines else None,
+                    "roman": romanize_lines(lines) if lines else None})
 
 
 @app.route("/api/translate", methods=["POST"])
@@ -1976,6 +2872,8 @@ def index():
 
 # The in-car page (HTML, CSS and script in one file).
 INDEX_HTML = (Path(__file__).with_name("static") / "index.html").read_text(encoding="utf-8")
+# The phone page for pasting a new Tesla token.
+TOKEN_HTML = (Path(__file__).with_name("static") / "token.html").read_text(encoding="utf-8")
 
 if __name__ == "__main__":
     app.run(host=BIND_HOST, port=BIND_PORT)

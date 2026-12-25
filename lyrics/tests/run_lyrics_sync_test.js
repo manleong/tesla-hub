@@ -404,7 +404,81 @@ async function runBrowserIntegration() {
   console.log("lyrics sync browser integration tests passed");
 }
 
-runBrowserIntegration().then(() => {
+// One simulated hour of 180 s songs: count /api/state calls each read mode makes.
+async function countStateCalls(mode, opts = {}) {
+  const elements = new Map();
+  const getElement = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element(id));
+    return elements.get(id);
+  };
+  let nowMs = 0, calls = 0, timerId = 0;
+  let timers = [];
+  const songState = () => {
+    const t = nowMs / 1000, i = Math.floor(t / 180);
+    if (opts.signedOut) return {ok: false, error: "not_signed_in", updated: 0};
+    if (opts.asleep) return {ok: true, online: false, ts: t + 1, calls: {today: calls, hour: calls, cap: 120}};
+    return {ok: true, online: true, playing: !opts.paused, status: opts.paused ? "Paused" : "Playing", title: "Song " + i, artist: "A",
+            elapsed: t - i * 180, duration: 180, ts: t + 1, calls: {today: calls, hour: calls, cap: 120, month: calls, month_cap: 4000, month_left: 4000 - calls}};
+  };
+  const context = vm.createContext({
+    console,
+    document: {hidden: !!opts.hidden, documentElement: new Element("html"), getElementById: getElement,
+               createElement: () => new Element(), addEventListener() {}},
+    window: {matchMedia: () => ({matches: false, addEventListener() {}})},
+    location: {search: "", href: "http://car.example/lyrics/"},
+    localStorage: {getItem: (k) => (k === "tesla-hub:mode" ? mode : null), setItem() {}, removeItem() {}},
+    performance: {now: () => nowMs},
+    requestAnimationFrame: () => 1,
+    setTimeout: (fn, ms) => { timers.push({fn, at: nowMs + ms, id: ++timerId}); return timerId; },
+    clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
+    URLSearchParams,
+    URL,
+    setInterval: () => 1,
+    clearInterval() {},
+    Date,
+    fetch: async (url) => {
+      if (String(url) === "api/state") { calls += 1; return {ok: true, json: async () => songState()}; }
+      return {ok: true, json: async () => ({})};
+    },
+  });
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace("requestAnimationFrame(tick); runPoll();", "");
+  vm.runInContext(script, context);
+  vm.runInContext("onNewSong=()=>{}", context);
+  await vm.runInContext("runPoll()", context);
+  for (;;) {
+    timers.sort((a, b) => a.at - b.at);
+    const next = timers.shift();
+    if (!next || next.at > 3600_000) break;
+    nowMs = next.at;
+    await next.fn();
+  }
+  if (mode === "manual") {           // the 同步 button is exactly one more call
+    await vm.runInContext('document.getElementById("syncbtn").onclick(); new Promise(r=>r())', context);
+  }
+  if (opts.signedOut) {
+    assert.equal(elements.get("signin").style.display, "flex", "QR panel shown when the car is not signed in");
+    assert.match(elements.get("signin").innerHTML, /api\/token\/qr\.svg\?u=/);
+  }
+  return calls;
+}
+
+async function runModeCallCounts() {
+  const manual = await countStateCalls("manual");
+  const songEnd = await countStateCalls("songend");
+  const live = await countStateCalls("live");
+  assert.equal(manual, 2, "manual: page load + one 同步 press");
+  assert.ok(songEnd >= 40 && songEnd <= 44, `songend made ${songEnd} calls for 20 songs (2 each: one check, one at the end)`);
+  assert.equal(await countStateCalls("songend", {paused: true}), 1, "paused: the first read only, then silence");
+  assert.equal(await countStateCalls("songend", {asleep: true}), 1, "asleep: the first read only, then silence");
+  assert.equal(await countStateCalls("songend", {signedOut: true}), 1, "signed out: QR, no Tesla reads");
+  assert.equal(await countStateCalls("songend", {hidden: true}), 1, "page hidden: the first read only, then silence");
+  assert.ok(live > 1000, `live made only ${live} calls`);
+  assert.equal(await countStateCalls("bogus"), songEnd, "unknown saved mode falls back to songend");
+  console.log(`mode call counts per hour: manual=${manual} songend=${songEnd} live=${live}`);
+  assert.ok(songEnd * 30 <= 1500, "one hour a day stays far below the 4000 monthly limit");
+}
+
+runBrowserIntegration().then(runModeCallCounts).then(() => {
   console.log("lyrics sync buffering tests passed");
 }).catch((error) => {
   console.error(error);

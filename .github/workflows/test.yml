@@ -25,6 +25,9 @@ jobs:
           pip install -r lyrics/requirements.txt
           python lyrics/tests/run_security_hardening_test.py
           python lyrics/tests/run_candidate_filter_test.py
+          python lyrics/tests/run_token_page_test.py
+          python lyrics/tests/run_cjk_matching_test.py
+          python lyrics/tests/run_auth_test.py
           node lyrics/tests/run_lyrics_sync_test.js
       - name: Syntax of the mirror and the page scripts
         run: |

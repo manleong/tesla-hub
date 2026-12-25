@@ -11,8 +11,11 @@ listening history in reports.
   to sit behind a reverse proxy with authentication. Anyone who reaches the bilibili
   mirror uses the bilibili account logged in through it; anyone who reaches the lyrics
   service sees what the car is playing and can change the global lyric offset.
-- The lyrics service holds TeslaMate's encryption key, which decrypts the stored Tesla
-  token. Use a read-only database role (see README) and keep `.env` private.
+- The lyrics service holds a Tesla access token (and maybe a refresh token) in `.env` and
+  `data/lyrics/tesla-token.json` (mode 0600); keep both private. The `/token` page that
+  replaces them needs `TOKEN_PAGE_PIN`, locks after five wrong PINs in 15 minutes, never
+  returns or logs a token, and should only be reached over HTTPS. Tesla calls are capped
+  per hour (`TESLA_MAX_CALLS_PER_HOUR`).
 - The mirror only talks to bilibili hosts (an allowlist), does not follow redirects, keeps
   bilibili's HttpOnly login cookies server-side, sends them only to bilibili hosts, and
   drops the login layer's cookies and headers before forwarding.

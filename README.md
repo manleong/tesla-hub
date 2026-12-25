@@ -9,8 +9,8 @@ installation:
 
 - **Menu** (`menu/`): an app-style launcher with a clock, a 继续观看 (continue watching)
   banner and tiles for the lyrics, the bilibili mirror, TeslaMate and Grafana.
-- **Lyrics** (`lyrics/`): synced lyrics for whatever the car is playing, using TeslaMate's
-  Tesla token. Formerly the separate `teslamate-lyrics` project.
+- **Lyrics** (`lyrics/`): synced lyrics for whatever the car is playing, with a Tesla token
+  you paste in (or let it refresh), and low-call read modes. Formerly `teslamate-lyrics`.
 - **bilibili mirror** (`bili/`): the bilibili desktop site through a reverse proxy, adapted
   to the car's browser: Chinese UI, page scaled to the ~800 px window, wide player, a tab
   back to the menu, and video drawn on a canvas.
@@ -29,8 +29,7 @@ Not affiliated with Tesla, TeslaMate or bilibili.
 
 ## Requirements
 
-- TeslaMate v4 with Docker Compose (the lyrics service joins its Docker network and reads
-  its database)
+- A Tesla access token (and optionally a refresh token), see [Lyrics only](#lyrics-only-no-teslamate)
 - Docker Engine with Compose v2
 - A reverse proxy with HTTPS and a login in front (nginx + oauth2-proxy, Cloudflare Access,
   …)
@@ -43,7 +42,7 @@ Not affiliated with Tesla, TeslaMate or bilibili.
 git clone https://github.com/lyp04/tesla-hub.git /opt/tesla-hub
 cd /opt/tesla-hub
 
-cp .env.example .env && chmod 600 .env      # fill in TM_DB_PASS, TM_ENCRYPTION_KEY, ...
+cp .env.example .env && chmod 600 .env      # fill in TOKEN_PAGE_PIN, TESLA_VIN, ...
 sudo install -d -m 700 -o 10001 -g 10001 data/lyrics
 sudo install -d -m 700 -o 10002 -g 10002 data/bili
 
@@ -51,26 +50,90 @@ docker compose up -d --build
 curl -f http://127.0.0.1:8475/healthz; curl -f http://127.0.0.1:8490/__bili/healthz
 ```
 
-`TM_ENCRYPTION_KEY` is TeslaMate's `ENCRYPTION_KEY`. Find TeslaMate's network with
-`docker network ls | grep teslamate`. Only the mirror? Start just that service:
-`docker compose up -d --build bili` (the TeslaMate settings are then not needed).
+Only the mirror? Start just that service: `docker compose up -d --build bili`.
 
-### Database access
+### Lyrics only (no TeslaMate)
 
-The lyrics service needs to read two things from TeslaMate's database: the stored token
-and the car list. Rather than TeslaMate's own database user, give it a read-only role:
+The lyrics service needs only a Tesla token. Set `TOKEN_PAGE_PIN` (6+ characters) and
+`TESLA_VIN` in `.env`, then run just that service:
 
-```sql
--- in TeslaMate's database (docker compose exec database psql -U teslamate teslamate)
-CREATE ROLE tesla_hub LOGIN PASSWORD 'choose-one';
-GRANT USAGE ON SCHEMA private TO tesla_hub;
-GRANT SELECT (access, updated_at) ON private.tokens TO tesla_hub;
-GRANT SELECT (id, vin, display_priority) ON public.cars TO tesla_hub;
+```bash
+BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
 ```
 
-and set `TM_DB_USER=tesla_hub` and its password in `.env`. The encryption key still
-decrypts the stored Tesla token, which controls the Tesla account: keep `.env` private and
-the service behind a login.
+- **Sign in from your phone**: with no token yet (or after Tesla rejects it) the car page shows
+  a QR code. On the phone: enter the PIN, tap **Sign in with Tesla**, log in on Tesla's own
+  page, and the server stores the refresh token and picks the car (a list when the account has
+  several). The car page notices by itself. Your Tesla password is only ever typed on Tesla's
+  page. Two modes:
+  - **Default (owner-API login, `client_id=ownerapi`, PKCE)**: needs nothing registered. Tesla
+    ends the login on a "Page Not Found" page at `auth.tesla.com/void/callback`; copy that
+    address from the browser and paste it into the page. Works only as long as Tesla keeps the
+    owner API alive (no end date announced; Tesla has said it will phase it out).
+  - **Fleet API login**: you register an app at developer.tesla.com, own an HTTPS domain that
+    serves your public key under `/.well-known/appspecific/com.tesla.3p.public-key.pem`, register
+    the app in your region, allow `https://<your host>/…/auth/tesla/callback` as redirect URL,
+    and set `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI`, `TESLA_API_HOST` and
+    `TESLA_TOKEN_URL` (see `.env.example`). Tesla then sends the phone back to the server and
+    nothing is pasted. Sources: [third-party tokens](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens),
+    [owner login flow](https://tesla-api.timdorr.com/api-basics/authentication). Neither flow
+    has been run against a real Tesla account here; the tests use stubbed answers.
+- **Paste a token instead** (fallback, same page, under "Paste a token instead"): an access token
+  (about 8 h) or a refresh token. With a refresh token the server renews the access token itself
+  and stores each new single-use refresh token (and the chosen car) in
+  `data/lyrics/tesla-token.json`. `TESLA_ACCESS_TOKEN` / `TESLA_REFRESH_TOKEN` in `.env` are only
+  the first values. Tokens are never shown back or logged. Five wrong PINs lock the page for 15 minutes.
+- **Read modes** (button next to 同步): **歌尾** (default) makes two reads per song, one about a
+  third of the way in (catches a skip, seek or pause made early) and one when the song should
+  end (the next song); between reads the lyrics follow a local clock. **手动** reads only when you
+  press 同步; **实时** is the old polling every few seconds. No reads while the page is hidden,
+  the song is paused, or the car sleeps: press 同步 to resume. About 40 reads an hour (3-minute
+  songs); an hour a day is about 1200 a month.
+- **Tesla call limits**: `TESLA_MAX_CALLS_PER_HOUR` (default 120) and `TESLA_MAX_CALLS_PER_MONTH`
+  (default 4000, calendar month UTC) stop all Tesla calls on the server. The month count is kept
+  in `data/lyrics/tesla-calls.json`, so a restart does not reset it, and it is shown on the page
+  as `API 本月 used/limit · 剩 left`. Fleet API pays $10 of calls each month ($0.002 each, 5000
+  calls); every answer below HTTP 500 is billed, a 408 "asleep" included. Tesla facts to plan
+  for ([billing](https://developer.tesla.com/docs/fleet-api/billing-and-limits),
+  [announcements](https://developer.tesla.com/docs/fleet-api/announcements), read 2026-12-26):
+  Fleet API access must be requested and approved first; an app with no payment method on file
+  is disabled (the billing limit starts at 0), so add a card and set a small billing limit; the
+  $10 credit is monthly. Tesla also says calls to vehicle APIs it does not list "will be phased
+  out" and that using them can cost you Fleet access, so the default owner-API login is the
+  riskier long-term route. In 实时 mode the page reads every 3 s: about 1200 calls an hour, the
+  4000 monthly limit is gone in about 3 hours; use it only to test.
+- **After a skip or seek the lyrics stay on the old song until the next read**: the page cannot
+  know without asking the car. 歌尾 catches it at the check read (about a third into the song)
+  or at the song end; press **同步** right after a skip (the page says so next to the button).
+  Likewise, when the car sleeps or you pause, the page stops reading: wake the car, start the
+  music, press 同步.
+- A public port means the PIN, the login address and tokens cross the internet: put HTTPS in front (a reverse
+  proxy with a certificate), never plain HTTP. Anyone who can open the lyrics page can spend
+  your hourly call budget, so keep the cap low.
+
+### Login and HTTPS on a public address
+
+The lyrics page and every API need a login, except `/healthz`. Set `TOKEN_PAGE_PIN` (10+
+random characters), open the page on the car: it shows a QR code, scan it with your phone,
+enter the PIN once, tap approve. The car then keeps a 180-day cookie, so nothing is typed in
+the car. Your phone is signed in as well (no PIN again). Unsigned requests are refused before
+they reach Tesla, so strangers cannot spend your calls. Wrong PINs are counted per address.
+
+HTTPS in four steps (Caddy gets and renews the certificate by itself):
+
+1. Point a host name (e.g. `lyrics.example.com`) at your router's public address and forward
+   ports 80 and 443 to the machine that runs Caddy.
+2. `.env`: `BIND_ADDR=127.0.0.1` and `TRUST_PROXY=1`. Then `docker compose up -d --build lyrics`.
+3. Put this in `/etc/caddy/Caddyfile`: `lyrics.example.com { reverse_proxy 127.0.0.1:8475 }`
+4. `sudo systemctl reload caddy`, then open `https://lyrics.example.com` in the car.
+
+No domain or no open ports? Use [Tailscale](https://tailscale.com) or a Cloudflare Tunnel
+instead of forwarding ports, or keep the port on your LAN. Do not publish port 8475 itself over
+plain HTTP. If your own proxy already logs people in (the section below), set `LYRICS_LOGIN=off`.
+The sessions are stored hashed in `data/lyrics/sessions.json`; delete that file to sign every
+screen out. Create the data folder first so the server can write it:
+`sudo install -d -m 700 -o 10001 -g 10001 data/lyrics`. If it cannot, the page says so and the
+server refuses to refresh the Tesla token (a refresh token is single use and would be lost).
 
 ### Reverse proxy and login
 
@@ -110,11 +173,14 @@ its own.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `TM_DB_HOST`, `TM_DB_NAME`, `TM_DB_USER` | `database`, `teslamate`, `teslamate` | TeslaMate's Postgres |
-| `TM_DB_PASS` | required | TeslaMate database password |
-| `TM_ENCRYPTION_KEY` | required | TeslaMate's `ENCRYPTION_KEY` (decrypts its stored Tesla token) |
-| `TESLAMATE_NETWORK` | `teslamate_default` | TeslaMate's Docker network |
+| `TESLA_ACCESS_TOKEN`, `TESLA_REFRESH_TOKEN` | blank | First tokens; the token file from `/token` wins |
+| `TOKEN_PAGE_PIN` | off | PIN of the `/token` page (6+ characters) |
 | `TESLA_VIN` | first car | Car whose media to follow |
+| `TESLA_API_HOST` | Owner API | Or a Fleet API host, e.g. `https://fleet-api.prd.na.vn.cloud.tesla.com` |
+| `TESLA_TOKEN_URL`, `TESLA_CLIENT_ID` | `auth.tesla.com`, `ownerapi` | Where the refresh token is traded |
+| `TESLA_MAX_CALLS_PER_HOUR` | `120` | Hard cap on Tesla calls in any hour |
+| `TESLA_MAX_CALLS_PER_MONTH` | `4000` | Hard cap per calendar month (UTC), kept across restarts |
+| `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI` | off | Fleet API phone sign-in (see above); blank = owner-API login |
 | `TRANSLATE_TARGET_LANG` | `zh-CN` | Target language of the optional lyric translation |
 | `REPORT_GITHUB_REPO`, `REPORT_GITHUB_TOKEN` | off | "Wrong lyrics" button files GitHub issues, see below |
 | `REPORT_GITHUB_LABEL` | `lyrics-mismatch` | Label for those issues |
@@ -129,13 +195,11 @@ Host-specific additions (for example an oauth2-proxy container) go into a
 
 ## Lyrics
 
-The lyrics service decrypts TeslaMate's stored Tesla access token with the same
-`ENCRYPTION_KEY`, asks Tesla's Owner API for the car's media state, and matches time-coded
-lyrics. TeslaMate stays responsible for the Tesla login and token refresh; the service
-keeps the decrypted token in memory for a minute at most.
+The lyrics service takes a Tesla token (see [Lyrics only](#lyrics-only-no-teslamate)), asks
+Tesla's Owner API (or Fleet API) for the car's media state, and matches time-coded lyrics.
 
 ```text
-TeslaMate Postgres ── encrypted token ──► lyrics ──► Tesla Owner API ──► what is playing
+/token page or .env ── Tesla token ──► lyrics ──► Tesla API (capped) ──► what is playing
                                             ├──► lyric providers ──► timed lyrics
                                             ├──► iTunes catalog  ──► native titles
                                             └──► in-car page     ──► local clock, smooth scrolling
@@ -161,8 +225,13 @@ TeslaMate Postgres ── encrypted token ──► lyrics ──► Tesla Owner
 
 Add `?mock=1` to the page URL for a synthetic demo without a car.
 
-The page asks the service for the car's media state every few seconds while it is open,
-and the service asks Tesla's Owner API (`vehicle_data`). A sleeping car is not woken up,
+Japanese and Korean titles and artists match across scripts (kanji/kana/hangul against the
+romanized names Apple Music or YouTube Music show), and a **Aa** button shows romaji or Korean
+romanization under each line (Japanese: fugashi, already used for furigana; Korean: built-in
+rules; no extra download, approximate for unusual words).
+
+In 实时 mode the page asks for the car's media state every few seconds while it is open,
+and the service asks Tesla's API (`vehicle_data`); 歌尾 and 手动 ask far less. A sleeping car is not woken up,
 but an open page keeps querying an awake one. Tesla is moving third-party access to its
 Fleet API; the Owner API may stop working. The lyric providers are used through their
 public web endpoints, not official APIs, and may block or change them at any time.
@@ -216,7 +285,8 @@ a summary every 30 s) are posted to `/__bili/report` and written to the containe
 
 | What | Where |
 | --- | --- |
-| Secrets (TeslaMate database password and key, GitHub token) | `.env` (git-ignored) |
+| Secrets (first Tesla tokens, token-page PIN, GitHub token) | `.env` (git-ignored) |
+| Current Tesla access and refresh token | `data/lyrics/tesla-token.json` (mode 0600) |
 | bilibili login cookies | `data/bili/cookies.json` |
 | Last bilibili video and position | `data/bili/last.json` |
 | Global lyric offset, Musixmatch guest token, recently reported tracks | `data/lyrics/` |
@@ -232,7 +302,11 @@ reports to GitHub only when that is configured. Keep `data/` private.
 python3 -m venv .venv && . .venv/bin/activate && pip install -r lyrics/requirements.txt
 python lyrics/tests/run_security_hardening_test.py
 python lyrics/tests/run_candidate_filter_test.py
+python lyrics/tests/run_token_page_test.py
+python lyrics/tests/run_cjk_matching_test.py
+python lyrics/tests/run_auth_test.py
 node lyrics/tests/run_lyrics_sync_test.js       # no npm install needed
+python lyrics/tests/live_probe.py               # optional, needs network: live hit counts for 40 songs
 ```
 
 `DISABLE_MXM_WARMUP=1` (set by the tests) skips fetching a Musixmatch guest token at
@@ -250,8 +324,8 @@ tesla-hub 是给特斯拉车机浏览器用的几个页面，和 [TeslaMate](htt
 
 - **车机菜单**（`menu/`）：像手机桌面的启动页，有时钟、「继续观看」横幅，以及歌词、哔哩哔哩、
   TeslaMate、Grafana 几个图标。
-- **歌词**（`lyrics/`）：车里正在放的歌的同步歌词。直接用 TeslaMate 存的 Tesla 令牌，不用再登录一次
-  Tesla。支持多个歌词源、日文假名注音、可选翻译；「微调」调单首歌，「歌词信息」里的「全局延迟」调所有歌；
+- **歌词**（`lyrics/`）：车里正在放的歌的同步歌词。不需要 TeslaMate：用手机扫码打开 /token 页（PIN 保护）粘贴 Tesla 令牌，
+  有 refresh token 时服务器自己续期；读取模式「歌尾 / 手动 / 实时」可省 API 次数。支持多个歌词源、日文假名注音、可选翻译；「微调」调单首歌，「歌词信息」里的「全局延迟」调所有歌；
   可选的「歌词不对」按钮会自动提一个 GitHub issue（只含歌名、歌手、歌词源和时间偏移）。原来是单独的
   `teslamate-lyrics` 项目。
 - **B 站镜像**（`bili/`）：通过反向代理访问 B 站电脑版，并针对车机浏览器做了适配：中文界面、按约 800
@@ -269,7 +343,7 @@ tesla-hub 是给特斯拉车机浏览器用的几个页面，和 [TeslaMate](htt
 
 ```bash
 git clone https://github.com/lyp04/tesla-hub.git /opt/tesla-hub && cd /opt/tesla-hub
-cp .env.example .env && chmod 600 .env      # 填 TM_DB_PASS、TM_ENCRYPTION_KEY 等
+cp .env.example .env && chmod 600 .env      # 填 TOKEN_PAGE_PIN、TESLA_VIN 等；令牌可在 /token 页用手机粘贴
 sudo install -d -m 700 -o 10001 -g 10001 data/lyrics
 sudo install -d -m 700 -o 10002 -g 10002 data/bili
 docker compose up -d --build

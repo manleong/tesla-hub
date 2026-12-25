@@ -35,6 +35,10 @@ body{background:var(--page-bg);color:var(--fg);
 .ln.cur{color:var(--line-cur);opacity:1;transform:scale(1.04)}
 #hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
  color:var(--dim);font-size:20px;padding:30px}
+#signin{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+ text-align:center;color:var(--fg);font-size:20px;padding:20px;background:var(--bg,transparent)}
+#signin img{background:#fff;border-radius:12px;padding:6px}
+#signin .hint{font-size:15px;color:var(--dim)}
 #ctl{flex:0 0 auto;position:relative;display:flex;align-items:center;justify-content:center;gap:16px;
  padding:14px 24px calc(14px + env(safe-area-inset-bottom));background:var(--panel);
  border-top:1px solid var(--panel-border);font-size:16px;color:var(--dim);flex-wrap:wrap;min-height:76px}
@@ -63,7 +67,9 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 #gstep .row .lbl{flex:1 1 auto;font-size:16px;color:var(--fg);white-space:nowrap}
 #gstep .row button{flex:0 0 auto;width:48px;height:48px;min-width:0;min-height:0;padding:0;border-radius:50%;font-size:22px;font-weight:400}
 #gstep #goff{flex:0 0 auto;min-width:60px;text-align:center;font-variant-numeric:tabular-nums}
-#gstep .hint{margin-top:4px;font-size:13px;color:var(--dim)}
+#gstep .hint,#tokqr .hint{margin-top:4px;font-size:13px;color:var(--dim)}
+#tokqr{flex:0 0 auto;margin-top:12px;padding-top:12px;border-top:1px solid var(--panel-border);text-align:center}
+#tokqr img{background:#fff;border-radius:8px}
 /* filter chips sit on their own line(s) above the list, free to wrap to two rows */
 #candbar{flex:0 0 auto;margin-bottom:10px}
 #candbar b{display:block;margin-bottom:8px}
@@ -93,6 +99,7 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 .ln ruby{ruby-position:over;-webkit-ruby-position:over;ruby-align:center}
 .ln rt{font-size:.4em;font-weight:600;color:var(--dim);line-height:1.05;letter-spacing:.01em;
  -webkit-user-select:none;user-select:none}
+.ln .rm{display:block;margin-top:5px;font-size:.5em;font-weight:600;color:var(--dim);line-height:1.25;letter-spacing:.01em}
 .ln .tr{display:block;margin-top:7px;font-size:.46em;font-weight:600;color:var(--dim);line-height:1.25;opacity:.92}
 .tgl{border:1px solid var(--button-border);border-radius:14px;background:var(--button-bg);color:var(--fg);
  min-height:48px;padding:0 20px;font-size:16px;font-weight:600;cursor:pointer}
@@ -103,7 +110,7 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 </style></head>
 <body>
 <div id="hdr"><div id="title">—</div><div id="meta"></div><div id="bar"><div id="barfill"></div></div></div>
-<div id="lyrics"><div id="scroll"></div><div id="hint">等待车辆播放音乐…</div></div>
+<div id="lyrics"><div id="scroll"></div><div id="hint">等待车辆播放音乐…</div><div id="signin" role="status"></div></div>
 <div id="ctl">
   <a id="home" href="/" aria-label="返回菜单"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>菜单</span></a>
   <span class="info">
@@ -115,6 +122,10 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
     <span id="srcpanel"></span>
   </span>
   <button id="trbtn" class="tgl" style="display:none">翻译</button>
+  <button id="rmbtn" class="tgl" style="display:none" aria-label="罗马音 Romanization">Aa</button>
+  <button id="modebtn" class="tgl" aria-label="读取模式">歌尾</button>
+  <button id="syncbtn" class="tgl">同步</button><span id="skipnote" class="lbl">换歌或快进后按同步</span>
+  <span id="calls" class="lbl">API 今日 0</span>
   <span class="step"><span class="lbl">微调</span>
     <button id="om">−</button><span id="off">0.0s</span><button id="op">+</button>
   </span>
@@ -133,7 +144,10 @@ const MOCK_LINES = [[5,"示例歌词第一行"],[11,"示例歌词第二行"],[17
 let st=null, base={elapsed:0,at:0,playing:false};
 let lyrics=[], curKey="", curIdx=-1;
 let allowLyricRewind=false, lastStateTs=NaN, pollRequestId=0, stateFailures=0;
+let verifyDone=false, lastCalls=null, callNote="";   // verifyDone: this song already had its one mid-song check read
 let songGeneration=0, lyricRequestId=0, candidateRequestId=0, translationRequestId=0;
+let roman=[], showRoman=false;
+try{ showRoman = localStorage.getItem("tesla-hub:roman")==="1"; }catch(e){}
 let furigana=[], translations=[], showTrans=false, transLoading=false, transKey="";
 let curTitle="", curArtist="", curSource="auto", curOffset=0;
 // Added to every song on top of its own 微调 (saved on the server, same sign: + = later).
@@ -153,6 +167,7 @@ const STATE_FAIL_HINT_AFTER=4;
 // shrug off malformed data.
 async function getJSON(url,opts){
   const r=await fetch(url,opts);
+  if(r.status===401){ location.reload(); throw new Error("HTTP 401"); }   // session gone: the login page appears
   if(!r.ok) throw new Error("HTTP "+r.status);
   return r.json();
 }
@@ -192,7 +207,10 @@ async function poll(){
     const d = MOCK ? mockState() : await getJSON("api/state",{cache:"no-store"});
     if(requestId!==pollRequestId) return;
     stateFailures=0;
+    if(d.calls) lastCalls=d.calls;
+    callNote = d.capped ? (d.cap_reason==="month_cap" ? " · 本月已到上限" : " · 本小时已到上限") : "";
     if(d.ok && d.online){
+      hideSignIn();
       const now=performance.now()/1000, k=keyOf(d), sameSong=!!d.title && k===curKey;
       const incomingElapsed=typeof d.elapsed==="number" ? d.elapsed : NaN;
       const validElapsed=Number.isFinite(incomingElapsed) && incomingElapsed>=0;
@@ -208,16 +226,23 @@ async function poll(){
       $("title").textContent = (MOCK ? "🧪 " : "") + (d.title || (d.status==="Stopped"?"未在播放":"—"));
       $("meta").textContent = [d.artist,d.album].filter(Boolean).join("  ·  ");
       lyricInfo={...lyricInfo,title:d.title||"",artist:d.artist||"",album:d.album||"",duration:d.duration||0}; updateInfo();
+      if(d.title && sameSong) verifyDone=true;
+      if(!d.playing && d.title) callNote+=" · 已暂停，播放后按「同步」";
       if(d.title && k!==curKey){
+        verifyDone=false;
         curKey=k; curTitle=d.title; curArtist=d.artist||"";
         const generation=++songGeneration;
         onNewSong(d,generation);
       }
       if(!d.title){ clearCurrentSong(); setLyrics([]); showHint("未在播放音乐"); }
     } else if(d.ok && !d.online){
+      hideSignIn(); callNote+=" · 休眠中，播放后按「同步」";
       st=null; clearCurrentSong(); $("title").textContent="—"; $("meta").textContent=""; setLyrics([]);
-      showHint("车辆休眠中 — 开始播放后自动显示");
+      showHint("车辆休眠中 — 唤醒并开始播放后，按下方「同步」");
+    } else if(!d.ok && d.error==="not_signed_in"){
+      st=null; showSignIn(d.updated||0);
     } else { showHint("读取失败: "+(d.error||"?")); }
+    renderCalls();
   }catch(e){
     if(requestId!==pollRequestId) return;
     stateFailures+=1;
@@ -225,8 +250,39 @@ async function poll(){
     // first successful poll that hint is the "waiting for playback" placeholder, which
     // reads as an idle car instead of a failing request. A blip or two is tolerated
     // first: lyrics keep scrolling on the local clock and there is nothing to act on.
-    if(!st || stateFailures>=STATE_FAIL_HINT_AFTER) showHint("状态读取失败: "+((e&&e.message)||e));
+    if(e && e.message==="HTTP 429") loadUsage().then(c=>showHint(c && c.month_left<=0
+      ? "本月 Tesla API 次数已用完（"+c.month+"/"+c.month_cap+"），下月自动恢复"
+      : "本小时 Tesla API 次数已到上限，稍后再按同步"));
+    else if(!st || stateFailures>=STATE_FAIL_HINT_AFTER) showHint("状态读取失败: "+((e&&e.message)||e));
   }
+}
+
+function renderCalls(){
+  const c=lastCalls;
+  $("calls").textContent = (c && c.month_cap ? "API 本月 "+c.month+"/"+c.month_cap+" · 剩 "+c.month_left : "API —") + callNote;
+}
+async function loadUsage(){
+  try{ const d=await getJSON("api/usage",{cache:"no-store"}); lastCalls=d.calls; renderCalls(); return d.calls; }catch(e){ return null; }
+}
+// Not signed in: show a QR code for the phone page and wait. The wait polls only the free
+// token-status endpoint, never Tesla; a newer token file than the one that failed ends it.
+let signinTimer=null, signinSince=0;
+function showSignIn(updated){
+  signinSince=updated; clearTimeout(pollTimer);
+  const box=$("signin");
+  if(!box.firstChild) box.innerHTML=`<div>用手机扫码登录 Tesla · Scan to sign in with your phone</div>`+
+    `<img alt="QR" width="220" height="220" src="api/token/qr.svg?u=${encodeURIComponent(new URL("token",location.href).href)}">`+
+    `<div class="hint">手机上输入 PIN → 用 Tesla 账号登录 · Enter the PIN, then “Sign in with Tesla”</div>`;
+  box.style.display="flex"; $("hint").style.display="none";
+  if(!signinTimer) signinTimer=setInterval(async()=>{
+    if(document.hidden) return;
+    try{ const d=await getJSON("api/token/status",{cache:"no-store"});
+      if(d.configured && (d.updated||0)>signinSince){ hideSignIn(); runPoll(); } }catch(e){}
+  },3000);
+}
+function hideSignIn(){
+  if(signinTimer){ clearInterval(signinTimer); signinTimer=null; }
+  $("signin").style.display="none";
 }
 
 function mockState(){
@@ -282,7 +338,7 @@ async function loadLyrics(){
     if(requestId!==lyricRequestId || requestKey!==curKey || requestSource!==curSource) return;
     if(j.ok && j.found){
       lyricInfo={...lyricInfo,source:j.source||"—",found:true,lineCount:(j.lines||[]).length,duration:requestDuration}; updateInfo();
-      setLyrics(j.lines, j.furigana, j.translatable); $("realsrc").textContent = j.source?("· "+sourceName(j.source)):"";
+      setLyrics(j.lines, j.furigana, j.translatable, j.roman); $("realsrc").textContent = j.source?("· "+sourceName(j.source)):"";
       if(showTrans && j.translatable!==false) loadTranslations();
     }
     else if(j.instrumental){ lyricInfo={...lyricInfo,source:"instrumental",found:false,lineCount:0,duration:requestDuration}; updateInfo(); setLyrics([]); showHint("🎵 纯音乐 · 无歌词"); $("realsrc").textContent="· 纯音乐"; }
@@ -294,9 +350,10 @@ async function loadLyrics(){
 }
 
 function showHint(t){ $("hint").textContent=t; $("hint").style.display="flex"; }
-function setLyrics(lines, furi, translatable){
+function setLyrics(lines, furi, translatable, rom){
   translationRequestId+=1; transLoading=false;
-  lyrics=lines||[]; furigana=furi||[]; translations=[]; transKey=""; curIdx=-1; allowLyricRewind=false;
+  lyrics=lines||[]; furigana=furi||[]; roman=rom||[]; translations=[];
+  const rb=$("rmbtn"); if(rb){ rb.style.display = roman.length ? "" : "none"; rb.classList.toggle("on", showRoman); } transKey=""; curIdx=-1; allowLyricRewind=false;
   // Furigana is always shown when available (no toggle). The 翻译 button only
   // appears for tracks worth translating — Chinese lyrics report translatable=false.
   const tb=$("trbtn"); if(tb){ tb.style.display = (lyrics.length && translatable!==false) ? "" : "none";
@@ -317,6 +374,9 @@ function renderLines(){
     if(furigana[i]) main.innerHTML=furigana[i];   // server-escaped ruby HTML (always on)
     else main.textContent = txt || "♪";
     e.appendChild(main);
+    if(showRoman && roman[i]){
+      const rm=document.createElement("div"); rm.className="rm"; rm.textContent=roman[i]; e.appendChild(rm);
+    }
     if(showTrans && translations[i]){
       const tr=document.createElement("div"); tr.className="tr"; tr.textContent=translations[i]; e.appendChild(tr);
     }
@@ -386,7 +446,12 @@ function infoSkeleton(){
     `<div id="gstep"><div class="row step"><span class="lbl">全局延迟</span>`+
     `<button id="gm" aria-label="全局提前 0.5 秒">−</button><span id="goff">${(globalOffset>0?"+":"") + globalOffset.toFixed(1)}s</span><button id="gp" aria-label="全局推后 0.5 秒">+</button></div>`+
     `<div class="hint">所有歌都生效，歌词慢了按 −</div></div>`+
-    (REPORTS_ENABLED && !MOCK ? `<button id="reportbtn">歌词不对？提交反馈</button><div id="reportmsg"></div>` : "");
+    (REPORTS_ENABLED && !MOCK ? `<button id="reportbtn">歌词不对？提交反馈</button><div id="reportmsg"></div>` : "")+
+    `<div id="tokqr"><img alt="换令牌二维码" width="120" height="120" src="api/token/qr.svg?u=${encodeURIComponent(new URL("token",location.href).href)}">`+
+    `<div class="hint">手机扫码，粘贴新的 Tesla 令牌</div><div class="hint" id="tokexp"></div></div>`;
+  fetch("api/token/status",{cache:"no-store"}).then(r=>r.json()).then(d=>{
+    if($("tokexp") && d.expires_at) $("tokexp").textContent="令牌到期："+new Date(d.expires_at*1000).toLocaleString();
+  }).catch(()=>{});
 }
 function srcSkeleton(){
   if(!$("srcpanel") || $("candwrap")) return;
@@ -471,6 +536,8 @@ async function sendReport(btn){
   finally{ btn.disabled=false; }
 }
 getJSON("api/settings",{cache:"no-store"}).then(d=>{ if(d && Number.isFinite(+d.globalOffset)){ globalOffset=+d.globalOffset; updateCtl(); } }).catch(()=>{});
+$("rmbtn").onclick=()=>{ showRoman=!showRoman; $("rmbtn").classList.toggle("on", showRoman);
+  try{ localStorage.setItem("tesla-hub:roman", showRoman?"1":"0"); }catch(e){} renderLines(); };
 $("trbtn").onclick=()=>{ showTrans=!showTrans; $("trbtn").classList.toggle("on", showTrans);
   if(showTrans && (transKey!==curKey || !translations.length)) loadTranslations(); else renderLines(); };
 
@@ -488,10 +555,28 @@ if(themeMQ){ syncTheme(); (themeMQ.addEventListener||themeMQ.addListener).call(t
 // or a pause. Poll densely only as the track nears its end (imminent switch),
 // sparsely mid-track (still catches a manual skip within ~POLL_MID), and not at
 // all while the page/tab is hidden. ---
+// Read modes, to keep Tesla API calls (and their cost) low:
+//   manual  — only the 同步 button calls the API; lyrics run on the local clock.
+//   songend — one call, then the next only when the song should have ended (default).
+//   live    — the old polling every few seconds.
 const POLL_NEAR=3000, POLL_SOON=3000, POLL_MID=3000, POLL_IDLE=3000, NEAR_S=10, SOON_S=30;
+// songend = two reads per song: one check about a third of the way in (catches a skip, seek or
+// pause made right after the song began) and one when the song should end (the song change).
+// Paused, asleep or hidden = no reads; the 同步 button reads once.
+const SONG_END_PAD_S=2, SONG_END_MIN_MS=6000, VERIFY_FRAC=0.35, VERIFY_MIN_MS=8000;
+const MODES=["songend","manual","live"], MODE_LABEL={songend:"歌尾",manual:"手动",live:"实时 ⚠"};   // ⚠ live = about 1200 calls an hour
+let mode="songend";
+try{ const m=localStorage.getItem("tesla-hub:mode"); if(MODES.includes(m)) mode=m; }catch(e){}
 let pollTimer=null;
 function nextDelay(){
   if(document.hidden) return null;             // hidden: resume on visibilitychange
+  if(mode==="manual") return null;
+  if(mode==="songend"){
+    if(!st || !base.playing || !st.duration) return null;   // paused/asleep/unknown: wait for 同步
+    const el = base.elapsed + (performance.now()/1000 - base.at);
+    if(!verifyDone && el < st.duration*VERIFY_FRAC) return Math.max(VERIFY_MIN_MS, (st.duration*VERIFY_FRAC - el)*1000);
+    return Math.max(SONG_END_MIN_MS, (st.duration - el + SONG_END_PAD_S)*1000);
+  }
   if(!st || !base.playing) return POLL_IDLE;   // offline/asleep or paused: position frozen
   const el = base.elapsed + (performance.now()/1000 - base.at);
   const remain = (st.duration||0) - el;
@@ -502,6 +587,15 @@ function nextDelay(){
 }
 function scheduleNext(){ clearTimeout(pollTimer); const d=nextDelay(); if(d!=null) pollTimer=setTimeout(runPoll,d); }
 async function runPoll(){ await poll(); scheduleNext(); }
-requestAnimationFrame(tick); runPoll();
-document.addEventListener("visibilitychange",()=>{ if(document.hidden) clearTimeout(pollTimer); else runPoll(); });
+function setMode(m){
+  mode=m; $("modebtn").textContent=MODE_LABEL[m]; $("skipnote").style.display = m==="live" ? "none" : "";
+  try{ localStorage.setItem("tesla-hub:mode",m); }catch(e){}
+  scheduleNext();
+}
+$("modebtn").onclick=()=>setMode(MODES[(MODES.indexOf(mode)+1)%MODES.length]);
+$("syncbtn").onclick=()=>{ clearTimeout(pollTimer); runPoll(); };
+$("modebtn").textContent=MODE_LABEL[mode]; $("skipnote").style.display = mode==="live" ? "none" : "";
+requestAnimationFrame(tick); runPoll(); loadUsage();
+// Back from hidden: live polls at once; song-end re-plans (and calls only if the song is over).
+document.addEventListener("visibilitychange",()=>{ if(document.hidden) clearTimeout(pollTimer); else if(mode==="live") runPoll(); else scheduleNext(); });
 </script></body></html>
