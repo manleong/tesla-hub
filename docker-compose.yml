@@ -6,7 +6,7 @@
 # Both services listen on BIND_ADDR (127.0.0.1 by default). Lyrics only, on a public port:
 #   BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics   (put HTTPS in front; see README)
 # The mirror has no login of its own: publish it only through an authenticating proxy (deploy/).
-# The in-car menu (menu/) is a static page served by that reverse proxy.
+# The in-car menu (services/menu/) is a static page served by that reverse proxy.
 # Host-specific additions (e.g. an oauth2-proxy) belong in docker-compose.override.yml.
 name: tesla-hub
 
@@ -21,7 +21,7 @@ x-hardening: &hardening
 services:
   lyrics:
     <<: *hardening
-    build: ./lyrics
+    build: ./services/lyrics
     pull_policy: build        # `docker compose up` rebuilds when the source changed
     image: tesla-hub-lyrics:latest
     container_name: tesla-hub-lyrics
@@ -74,7 +74,7 @@ services:
 
   bili:
     <<: *hardening
-    build: ./bili
+    build: ./services/bili
     image: tesla-hub-bili:latest
     container_name: tesla-hub-bili
     user: "10002:10002"

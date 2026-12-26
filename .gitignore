@@ -4,14 +4,14 @@
 !.env.example
 *.env
 docker-compose.override.yml
-menu/menu-config.js
+services/menu/menu-config.js
 
 # Runtime data: bilibili login cookies, lyrics settings, caches
 data/
 
 # Browser test harness
-test/node_modules/
-test/out/
+tools/browser-harness/node_modules/
+tools/browser-harness/out/
 
 # Python
 __pycache__/

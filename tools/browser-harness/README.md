@@ -5,15 +5,15 @@ and prints a JSON report: console errors, failed requests, HTTP errors, hosts co
 directly, plus the results of optional scripts run in the page.
 
 ```bash
-bash test/dev-up.sh                               # dev mirror on 127.0.0.1:18480
-VW=804 VH=638 LOCALE=en bash test/run.sh out/a http://127.0.0.1:18480/video/BV1754H64Ej7/
+bash tools/browser-harness/dev-up.sh                               # dev mirror on 127.0.0.1:18480
+VW=804 VH=638 LOCALE=en bash tools/browser-harness/run.sh out/a http://127.0.0.1:18480/video/BV1754H64Ej7/
 ```
 
 `VW=804 VH=638 LOCALE=en` imitates the car: the browser window is about 800 × 640 px and
-reports English. Screenshots and `report.json` land in the output directory (`test/out/` is
+reports English. Screenshots and `report.json` land in the output directory (`tools/browser-harness/out/` is
 git-ignored). The first run builds the Chrome image (`chrome.Dockerfile`; Playwright's own
 Chromium has no H.264, set `BROWSER=chromium` to use it anyway) and installs Playwright into
-`test/node_modules`.
+`tools/browser-harness/node_modules`.
 
 ## Settings (environment)
 
@@ -35,7 +35,7 @@ Chromium has no H.264, set `BROWSER=chromium` to use it anyway) and installs Pla
 ## Snippets
 
 Ready-made `ACTIONS` / `EVAL` / `INIT_FILE` scripts in `snippets/`, used like
-`ACTIONS="$(cat test/snippets/play.js)" EVAL="$(cat test/snippets/box.js)" bash test/run.sh ...`.
+`ACTIONS="$(cat tools/browser-harness/snippets/play.js)" EVAL="$(cat tools/browser-harness/snippets/box.js)" bash tools/browser-harness/run.sh ...`.
 
 | Snippet | Use | What it does |
 | --- | --- | --- |

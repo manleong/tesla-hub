@@ -1,10 +1,10 @@
 #!/bin/bash
-# bash test/run.sh <outdir> <url>...  Load pages in a headless browser, screenshot them, report errors.
+# bash tools/browser-harness/run.sh <outdir> <url>...  Load pages in a headless browser, screenshot them, report errors.
 #   BROWSER=chrome (default; Google Chrome with H.264/AAC, image built from chrome.Dockerfile)
 #   BROWSER=chromium (Playwright's Chromium, no H.264)
 # Settings for shot.js (VW, VH, LOCALE, WAIT, ACTIONS, EVAL, ...) are passed through; see README.md.
 set -e
-here=$(cd "$(dirname "$0")" && pwd); repo=$(dirname "$here")
+here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
 if [ "${BROWSER:-chrome}" = chrome ]; then
   image=tesla-hub-test-chrome:1.49.1; channel=chrome
   docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" -f "$here/chrome.Dockerfile" "$here" >/dev/null

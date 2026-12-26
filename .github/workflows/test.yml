@@ -22,20 +22,21 @@ jobs:
         env:
           DISABLE_MXM_WARMUP: "1"
         run: |
-          pip install -r lyrics/requirements.txt
-          python lyrics/tests/run_security_hardening_test.py
-          python lyrics/tests/run_candidate_filter_test.py
-          python lyrics/tests/run_token_page_test.py
-          python lyrics/tests/run_cjk_matching_test.py
-          python lyrics/tests/run_auth_test.py
-          python lyrics/tests/run_login_gate_test.py
-          node lyrics/tests/run_lyrics_sync_test.js
+          pip install -r services/lyrics/requirements.txt
+          python services/lyrics/tests/run_security_hardening_test.py
+          python services/lyrics/tests/run_candidate_filter_test.py
+          python services/lyrics/tests/run_token_page_test.py
+          python services/lyrics/tests/run_cjk_matching_test.py
+          python services/lyrics/tests/run_auth_test.py
+          python services/lyrics/tests/run_login_gate_test.py
+          python services/lyrics/tests/run_fleet_test.py
+          node services/lyrics/tests/run_lyrics_sync_test.js
       - name: Syntax of the mirror and the page scripts
         run: |
-          pip install -r bili/requirements.txt
-          python -m py_compile bili/app.py
-          node --check bili/static/boot.js
-          node --check bili/static/player.js
+          pip install -r services/bili/requirements.txt
+          python -m py_compile services/bili/app.py
+          node --check services/bili/static/boot.js
+          node --check services/bili/static/player.js
       - name: Compose file
         run: |
           cp .env.example .env

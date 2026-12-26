@@ -1,6 +1,6 @@
 """Live hit-rate probe (needs network; NOT part of CI).
 
-    python lyrics/tests/live_probe.py [path/to/app.py] [out.json]
+    python services/lyrics/tests/live_probe.py [path/to/app.py] [out.json]
 
 For about 10 popular songs per language (en, zh, ja, ko) it asks get_lyrics() the way the car
 would: once with the native title/artist, once with the romanized names Apple Music or
