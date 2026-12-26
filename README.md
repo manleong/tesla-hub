@@ -102,10 +102,7 @@ BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
     account, not the screen. Every screen on an account uses the same stored pair, one refresh at a
     time; a second sign-in on the account replaces the pair for all of its screens.
   - **Tesla login modes**:
-  - **Default (owner-API login, `client_id=ownerapi`, PKCE)**: needs nothing registered. Tesla
-    ends the login on a "Page Not Found" page at `auth.tesla.com/void/callback`; copy that
-    address from the browser and paste it into the page. Works only as long as Tesla keeps the
-    owner API alive (no end date announced; Tesla has said it will phase it out).
+  - **Default (owner-API login, `client_id=ownerapi`, PKCE)**: since 2026 Tesla only accepts the redirect `tesla://auth/callback` for this client; `https://auth.tesla.com/void/callback` gives \"The 'redirect_uri' supplied is not registered for this 'client_id'\" ([Powerwall-Dashboard #762](https://github.com/jasonacox/Powerwall-Dashboard/discussions/762), [tesla_auth](https://github.com/adriankumpf/tesla_auth/blob/main/src/auth.rs), [TeslaPy](https://github.com/tdorssers/TeslaPy/blob/master/teslapy/__init__.py)). A phone browser cannot show or copy a `tesla://` address, so the phone page now makes the token path the main one: install the free iPhone app *Auth app for Tesla* (needs iOS 26 or newer; no Android app verified), sign in there, copy the Refresh token, paste it on the phone page. The server renews it. Works only as long as Tesla keeps the owner API alive.
   - **Fleet API login**: you register an app at developer.tesla.com, own an HTTPS domain that
     serves your public key under `/.well-known/appspecific/com.tesla.3p.public-key.pem`, register
     the app in your region, allow `https://<your host>/…/auth/tesla/callback` as redirect URL,

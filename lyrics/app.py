@@ -77,7 +77,7 @@ TESLA_AUTH_URL = _env("TESLA_AUTH_URL", default="https://auth.tesla.com/oauth2/v
 TESLA_CLIENT_SECRET = _env("TESLA_CLIENT_SECRET").strip()
 TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI").strip()
 TESLA_SCOPE = _env("TESLA_SCOPE")
-OWNER_REDIRECT_URI = "https://auth.tesla.com/void/callback"
+OWNER_REDIRECT_URI = "tesla://auth/callback"   # Tesla changed ownerapi from https://auth.tesla.com/void/callback
 
 # Runtime data files (live on the mounted /data volume).
 REPORTED_FILE = _env("REPORTED_FILE", default="/data/reported.json")
@@ -131,8 +131,10 @@ def _security_headers(response):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    if request.path.startswith("/api/") or response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-store"     # pages too: the car's browser must not show an old copy
     if request.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Hub-Build"] = BUILD_ID
     if response.mimetype == "text/html":
         response.headers.setdefault(
             "Content-Security-Policy",
@@ -781,6 +783,27 @@ def _unbind(dev):
     _cars_cache.pop(dev)
 
 
+def _drop_login():
+    """Forget this browser's PIN login: its next page open starts at step 1."""
+    tok = request.cookies.get(LOGIN_COOKIE, "")
+    if tok and len(tok) < 200:
+        with _login_lock:
+            rows = _logins_loaded()
+            if rows.pop(_sha(tok), None) is not None:
+                try:
+                    _atomic_write_json(SESSIONS_FILE, rows)
+                except Exception:
+                    app.logger.error("logins not saved")
+
+
+def _token_dead(dev):
+    """The Tesla link is no longer usable (renewal failed, or a pasted access token ran out with no refresh
+    token): unlink this screen and drop its login, so the next page open starts again at step 1."""
+    _unbind(dev)
+    _drop_login()
+    return {"ok": False, "error": "token_expired"}
+
+
 def _me(dev):
     d = _device(dev) or {}
     return {"signed_in": bool(d.get("acct")), "has_car": bool(d.get("vin")), "car": d.get("car") or "",
@@ -797,8 +820,21 @@ def api_signout():
     _, err = _json_body()
     if err:
         return err
-    _unbind(g.device)
-    return jsonify({"ok": True})
+    # Sign out: this screen's Tesla link (the account's tokens go too, but only when no other screen uses them:
+    # _unbind keeps them while another device is bound), its device record, its PIN login and both cookies.
+    # shortcut: Tesla documents no revoke call for these tokens (only the owner's consent page), so only our copy is deleted.
+    dev = g.device
+    _unbind(dev)
+    with _hub_lock:
+        _hub_state()["devices"].pop(dev, None)
+        _hub_save()
+    _rt.pop(dev, None)
+    _drop_login()
+    g.cookie_token = None
+    resp = jsonify({"ok": True})
+    for name in (LOGIN_COOKIE, DEVICE_COOKIE):
+        resp.set_cookie(name, "", max_age=0, expires=0, httponly=True, samesite="Lax", secure=_is_https(), path=COOKIE_PATH)
+    return resp
 
 
 @app.route("/api/cars")
@@ -817,7 +853,7 @@ def api_cars():
         except Exception as e:
             if str(e) in ("login_required", "no Tesla access token") or (
                     isinstance(e, urllib.error.HTTPError) and e.code == 401):
-                return jsonify({"ok": False, "error": "not_signed_in"}), 401
+                return jsonify(_token_dead(dev)), 401
             app.logger.error("vehicle list failed: %s", type(e).__name__)
             return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
         if not cars:
@@ -864,7 +900,9 @@ def api_state():
     d = _device(dev) or {}
     acct, vin = d.get("acct"), d.get("vin")
     # A device that is not signed in (a car is chosen at the moment it signs in) is answered here: no Tesla call, no refresh.
-    if not acct or not vin or _account_tokens(acct) is None:
+    if acct and _account_tokens(acct) is None:
+        return _state_reply(dev, _token_dead(dev))
+    if not acct or not vin:
         return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
     if not _vin_allowed(vin):                 # a car removed from the list stops here, with no Tesla call
         return _state_reply(dev, {"ok": False, "error": "not_allowed"})
@@ -895,7 +933,7 @@ def api_state():
             if e.code in (408, 405):  # asleep / unavailable
                 return _state_reply(dev, _store_state(dev, {"ok": True, "online": False}))
             if e.code == 401:
-                return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
+                return _state_reply(dev, _token_dead(dev))
             raise
         vs = (json.loads(txt).get("response") or {}).get("vehicle_state") or {}
         mi = vs.get("media_info") or {}
@@ -919,7 +957,7 @@ def api_state():
         if str(e) == "token_store_unwritable":
             return _state_reply(dev, {"ok": False, "error": "token_store_unwritable"}, 503)
         if str(e) in ("login_required", "no Tesla access token"):
-            return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
+            return _state_reply(dev, _token_dead(dev))
         app.logger.error("state refresh failed: %s", type(e).__name__)   # never the token
         if cached is not None and age < STATE_STALE_TTL:
             return _state_reply(dev, cached)
@@ -943,7 +981,7 @@ CONFIRM_FAILS = 10                     # wrong confirm codes one client address 
 # Reachable without a device cookie: static pages, routes that need a secret (a link or a sign-in id),
 # and Tesla's redirect carrying that sign-in id as `state`.
 OPEN_PATHS = {"/healthz", "/phone", "/api/qr.svg", "/api/phone/confirm", "/api/phone/finish", "/api/phone/token",
-              "/api/phone/cars", "/api/phone/car", "/auth/tesla/callback"}
+              "/api/phone/cars", "/api/phone/car", "/api/phone/peek", "/auth/tesla/callback"}
 _rates = {}            # (bucket, client address) -> deque of event times
 
 
@@ -999,7 +1037,21 @@ TOKEN_PAGE_PIN = _env("TOKEN_PAGE_PIN")
 LOGIN_REQUIRED = _env("LYRICS_LOGIN", default="on").lower() not in ("off", "0", "false", "no")
 SESSIONS_FILE = _env("SESSIONS_FILE", default="/data/sessions.json")
 LOGIN_COOKIE = "hub_login"
-LOGIN_DAYS = 180
+LOGIN_DAYS = 180                # a browser whose device has a Tesla linked
+# A login on a device with NO Tesla linked is short: it only has to last through step 2 (connect the Tesla).
+# The car screen's login lasts 5 minutes for page opens and requests alike: after that, with no Tesla linked,
+# the screen is back at step 1. The phone, which goes on to step 2 (copying a token), keeps 30 minutes.
+UNLINKED_PAGE_SECS = 5 * 60
+UNLINKED_PHONE_PAGE_SECS = 30 * 60
+UNLINKED_API_SECS = 30 * 60
+
+
+def _unlinked_secs(rec, page=False):
+    """How long login `rec` lasts while its device has no Tesla linked."""
+    if not rec.get("phone"):
+        return UNLINKED_PAGE_SECS
+    return UNLINKED_PHONE_PAGE_SECS if page else UNLINKED_API_SECS
+PAGE_PATHS = ("/", "/index.html", "/phone", "/search")
 MAX_LOGINS = 50
 PAIR_TTL = 10 * 60
 PAIR_MAX_PENDING = 10
@@ -1010,7 +1062,6 @@ GATE_OPEN = {"/healthz", "/login", "/api/auth/status", "/api/auth/pair/start", "
 _login_lock = threading.Lock()
 _logged_in = None                # sha256(cookie) -> {"created": ts}; loaded from SESSIONS_FILE on first use
 _pairs = {}                      # pairing id -> {"poll", "created", "approved", "used", "code", "linked"}
-_login_link = {}                 # sha256(login cookie) -> {"pid", "code", "created"}: that screen's link to the phone
 LOGIN_HTML = (Path(__file__).with_name("static") / "login.html").read_text(encoding="utf-8")
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -1039,7 +1090,7 @@ def _logins_loaded():
     return _logged_in
 
 
-def _login_create():
+def _login_create(phone=False):
     token = secrets.token_urlsafe(32)
     with _login_lock:
         rows = _logins_loaded()
@@ -1048,7 +1099,7 @@ def _login_create():
             del rows[k]
         while len(rows) >= MAX_LOGINS:
             del rows[min(rows, key=lambda k: rows[k]["created"])]
-        rows[_sha(token)] = {"created": now}
+        rows[_sha(token)] = {"created": now, "phone": bool(phone)}
         try:
             _atomic_write_json(SESSIONS_FILE, rows)
         except Exception:
@@ -1056,16 +1107,32 @@ def _login_create():
     return token
 
 
-def _is_logged_in():
-    if "logged_in" not in g:
+def _device_linked():
+    """Does this browser's device have a Tesla linked? Read-only: no cookie is renewed or created."""
+    token = request.cookies.get(DEVICE_COOKIE, "")
+    if not token or len(token) > 200:
+        return False
+    d = _device(_sha(token))
+    return bool(d and d.get("acct"))
+
+
+def _is_logged_in(page=None):
+    """`page`: is this a page open (shorter limit for a device with no Tesla)? Default: this request."""
+    if page is None:
+        page = request.method == "GET" and request.path in PAGE_PATHS
+    key = "logged_in_page" if page else "logged_in"
+    if key not in g:
         tok = request.cookies.get(LOGIN_COOKIE, "")
         ok = False
         if tok and len(tok) < 200:
             with _login_lock:
                 rec = _logins_loaded().get(_sha(tok))
-            ok = bool(rec) and time.time() - rec["created"] <= LOGIN_DAYS * 86400
-        g.logged_in = ok
-    return g.logged_in
+            age = time.time() - rec["created"] if rec else None
+            ok = rec is not None and age <= LOGIN_DAYS * 86400
+            if ok and not _device_linked():
+                ok = age <= _unlinked_secs(rec, page)
+        setattr(g, key, ok)
+    return g.get(key)
 
 
 @app.before_request
@@ -1078,22 +1145,108 @@ def _login_gate():
                         503, mimetype="text/plain", headers=_NO_STORE)
     if _is_logged_in():
         return None
-    if request.method == "GET" and request.path in ("/", "/index.html", "/phone"):
+    if _step2_link_gate():
+        return None
+    if request.method == "GET" and request.path in PAGE_PATHS:
         return Response(LOGIN_HTML, mimetype="text/html", headers=_NO_STORE)   # same address, so ?c= survives
     return jsonify({"ok": False, "error": "login_required"}), 401
+
+
+# Step 2 without a second PIN. The car's step-2 link was made by a screen that passed the PIN (the
+# gate checked its login cookie at /api/link/start), so for a short time the link itself lets a phone
+# WITHOUT a login cookie (e.g. the 2nd scan opened in another browser) reach the token page:
+# - only /phone?c=<lid>, /api/phone/peek and /api/phone/confirm with that lid;
+# - only while the link is younger than LINK_AUTH_SECS and the car's own PIN login is still valid
+#   (sign out or an expired login ends it);
+# - single use: the first right code at /api/phone/confirm uses it up; wrong codes count on the link
+#   (LINK_TRIES) and per address (CONFIRM_FAILS), and attempts per address are capped (LINK_AUTH_PER_HOUR);
+# - the sign-in id confirm returns then authorises /api/phone/token|cars|car|finish for LINK_AUTH_SID_SECS.
+# It gives the phone no login cookie and no other page or route.
+LINK_AUTH_SECS = 5 * 60
+LINK_AUTH_SID_SECS = 15 * 60
+LINK_AUTH_PER_HOUR = 30
+_LINK_AUTH_PATHS = {"/phone", "/api/phone/peek", "/api/phone/confirm"}
+_SID_AUTH_PATHS = {"/api/phone/token", "/api/phone/cars", "/api/phone/car", "/api/phone/finish"}
+
+
+def _link_authorises(lid):
+    """Can step-2 link `lid` stand in for the phone's PIN login right now?"""
+    if not isinstance(lid, str) or not lid or len(lid) > 64:
+        return False
+    with _pend_lock:
+        _expire_pending()
+        link = _links.get(lid)
+        link = dict(link) if link else None
+    if (link is None or link.get("auth_used") or not link.get("login")
+            or time.time() - link["created"] > LINK_AUTH_SECS):
+        return False
+    with _login_lock:
+        rec = _logins_loaded().get(link["login"])
+    if rec is None:
+        return False
+    age = time.time() - rec["created"]
+    d = _device(link["dev"])
+    if d is None:
+        return False
+    return age <= LOGIN_DAYS * 86400 and (age <= _unlinked_secs(rec) or bool(d.get("acct")))
+
+
+def _step2_link_gate():
+    """True when this request may pass the PIN gate on a step-2 link (see above)."""
+    path = request.path
+    if path in _LINK_AUTH_PATHS:
+        if path == "/phone":
+            if request.method != "GET":
+                return False
+            lid = request.args.get("c")
+        else:
+            if request.method != "POST":
+                return False
+            body = request.get_json(silent=True)
+            lid = body.get("lid") if isinstance(body, dict) else None
+        if not lid:
+            return False
+        if not _rate("link_auth", LINK_AUTH_PER_HOUR, 3600):
+            return False
+        if not _link_authorises(lid):
+            _rate("confirm_fail", CONFIRM_FAILS, 900)          # a dead or forged link counts as a wrong code
+            return False
+        g.link_auth = lid
+        return True
+    if path in _SID_AUTH_PATHS and request.method == "POST":
+        body = request.get_json(silent=True)
+        sid = body.get("sid") if isinstance(body, dict) else None
+        if not isinstance(sid, str):
+            return False
+        with _pend_lock:
+            pending = _login_get(sid)
+            return bool(pending and pending.get("by_link")
+                        and time.time() - pending["created"] <= LINK_AUTH_SID_SECS)
+    return False
 
 
 @app.after_request
 def _issue_login_cookie(response):
     if g.get("issue_login"):
-        token = _login_create()
-        pair = g.get("pair_link")
-        if pair:                 # the car's first link/start reuses this pairing id and code: one QR, one code
-            with _login_lock:
-                _login_link[_sha(token)] = {"pid": pair[0], "code": pair[1], "created": time.time()}
+        token = _login_create(phone=g.get("login_phone", False))
         response.set_cookie(LOGIN_COOKIE, token, max_age=LOGIN_DAYS * 86400, httponly=True,
                             samesite="Lax", secure=_is_https(), path=COOKIE_PATH)
     return response
+
+
+PAIR_TRIES = 5
+
+
+def _pair_code_ok(pair, code):
+    """Step 1: the phone must type the 4-letter code shown on the car. Wrong codes are counted on the
+    pairing; the fifth throws it away. Caller holds _login_lock."""
+    code = str(code or "").strip().upper()
+    if hmac.compare_digest(code.encode(), pair["code"].encode()):
+        return True
+    pair["tries"] = pair.get("tries", 0) + 1
+    if pair["tries"] >= PAIR_TRIES:
+        pair["created"] = 0           # expired at the next _pair_get
+    return False
 
 
 def _pair_get(pid):
@@ -1111,7 +1264,7 @@ def login_page():
 
 @app.route("/api/auth/status")
 def api_auth_status():
-    return jsonify({"ok": True, "enabled": _pin_enabled(), "authed": not LOGIN_REQUIRED or _is_logged_in()})
+    return jsonify({"ok": True, "enabled": _pin_enabled(), "authed": not LOGIN_REQUIRED or _is_logged_in(page=True)})
 
 
 @app.route("/api/auth/pair/start", methods=["POST"])
@@ -1128,7 +1281,7 @@ def api_pair_start():
         pid, poll = secrets.token_urlsafe(6), secrets.token_urlsafe(32)
         code = "".join(secrets.choice(_CODE_CHARS) for _ in range(4))
         _pairs[pid] = {"poll": _sha(poll), "created": time.time(), "approved": False, "used": False,
-                       "code": code, "linked": False}
+                       "code": code, "linked": False, "tries": 0}
     return jsonify({"ok": True, "pid": pid, "poll": poll, "code": code, "ttl": PAIR_TTL})
 
 
@@ -1142,6 +1295,8 @@ def api_pair_approve():
         pair = _pair_get(body.get("pid"))
         if pair is None:
             return jsonify({"ok": False, "error": "login_expired"}), 403
+        if not _pair_code_ok(pair, body.get("code")):
+            return jsonify({"ok": False, "error": "wrong_code"}), 403
         pair["approved"] = True
     return jsonify({"ok": True})
 
@@ -1164,8 +1319,6 @@ def api_pair_poll():
     if dev and _me(dev).get("signed_in"):       # this screen already has its Tesla: PIN straight to the lyrics
         with _login_lock:
             pair["linked"] = True
-    else:
-        g.pair_link = (body["pid"], pair["code"])
     g.issue_login = True
     return jsonify({"ok": True, "approved": True})
 
@@ -1205,16 +1358,21 @@ def api_auth_login():
     if pid:
         with _login_lock:
             pair = _pair_get(pid)
-            if pair is not None:
-                pair["approved"] = True
+            if pair is None:
+                return jsonify({"ok": False, "error": "login_expired"}), 403
+            if not _pair_code_ok(pair, body.get("code")):
+                return jsonify({"ok": False, "error": "wrong_code"}), 403
+            pair["approved"] = True
     g.issue_login = True
+    g.login_phone = bool(pid or body.get("phone"))      # the phone goes on to step 2, so it keeps a longer first window
     return jsonify({"ok": True})
 
 
 @app.route("/api/auth/qr.svg")
 def api_auth_qr():
-    """QR of this server's /login?pair=<id> address, drawn locally, for the car's login screen."""
-    return _qr_response("/login", r"pair=[A-Za-z0-9_-]{6,40}")
+    """QR of this server's /login?pair=<id>&code=<car code> address, drawn locally, for the car's login screen.
+    The code in the link is only shown on the phone for a Yes/No match; the login still checks it."""
+    return _qr_response("/login", r"pair=[A-Za-z0-9_-]{6,40}(&code=[A-Z2-9]{4})?")
 
 
 @app.before_request
@@ -1225,7 +1383,7 @@ def _need_device():
     if dev:
         g.device = dev
         return None
-    if request.path == "/" and request.method == "GET":       # the page hands a new browser its cookie
+    if request.path in ("/", "/search") and request.method == "GET":       # the page hands a new browser its cookie
         if not _rate("device", DEVICE_STARTS_PER_HOUR, 3600):
             return Response("Too many new devices from this address. Try again later.", 429, mimetype="text/plain")
         made = _device_new()
@@ -1250,10 +1408,10 @@ def _issue_device_cookie(response):
 # in the QR. The phone must type that code before it gets a Tesla login for THAT screen. So a link
 # sent to a stranger cannot bind the stranger's Tesla account to your screen, or yours to theirs,
 # unless the stranger can read the code off the screen too. Tesla's own page takes the password.
-LINK_TTL = 10 * 60
+LINK_TTL = 30 * 60
 LINK_MAX_PENDING = 200
 LINK_TRIES = 5                  # wrong codes before a link is thrown away
-LOGIN_TTL = 15 * 60
+LOGIN_TTL = 30 * 60
 LOGIN_MAX_PENDING = 50
 _CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"      # no 0/O/1/I
 _pend_lock = threading.Lock()
@@ -1296,24 +1454,16 @@ def api_link_start():
     dev = g.device
     lid, code = secrets.token_urlsafe(9), "".join(secrets.choice(_CODE_CHARS) for _ in range(4))
     tok = request.cookies.get(LOGIN_COOKIE, "")
-    with _login_lock:
-        carried = _login_link.get(_sha(tok)) if tok else None
-        if carried and time.time() - carried["created"] > PAIR_TTL:
-            carried = _login_link.pop(_sha(tok))
-            carried = None
+    login = _sha(tok) if LOGIN_REQUIRED and tok and _is_logged_in() else ""     # the car's PIN login (step-2 link auth)
     with _pend_lock:
         _expire_pending()
-        if carried:                 # the QR the car showed at login is this screen's link; same code
-            have = _links.get(carried["pid"])
-            if have and have["dev"] == dev:
-                return jsonify({"ok": True, "lid": carried["pid"], "code": have["code"], "ttl": LINK_TTL})
-            lid, code = carried["pid"], carried["code"]
         old = _dev_link.pop(dev, None)
         _links.pop(old, None)
         while len(_links) >= LINK_MAX_PENDING:
             gone = min(_links, key=lambda k: _links[k]["created"])
             _dev_link.pop(_links.pop(gone)["dev"], None)
-        _links[lid] = {"dev": dev, "code": code, "created": time.time(), "tries": 0}
+        _links[lid] = {"dev": dev, "code": code, "created": time.time(), "tries": 0, "login": login,
+                       "auth_used": False}
         _dev_link[dev] = lid
     return jsonify({"ok": True, "lid": lid, "code": code, "ttl": LINK_TTL})
 
@@ -1347,11 +1497,17 @@ def api_phone_confirm():
                 _dev_link.pop(_links.pop(lid)["dev"], None)
             _rate("confirm_fail", CONFIRM_FAILS, 900)
             return jsonify({"ok": False, "error": "wrong_code"}), 403
+        by_link = g.get("link_auth") == lid
+        if by_link and link.get("auth_used"):                 # replay of a used step-2 link
+            return jsonify({"ok": False, "error": "login_required"}), 401
         if _device(link["dev"]) is None:
             return jsonify({"ok": False, "error": "login_expired"}), 403
+        if by_link:
+            link["auth_used"] = True
         while len(_logins) >= LOGIN_MAX_PENDING:
             del _logins[min(_logins, key=lambda k: _logins[k]["created"])]
-        _logins[sid] = {"dev": link["dev"], "verifier": verifier, "created": time.time(), "acct": "", "cars": None}
+        _logins[sid] = {"dev": link["dev"], "verifier": verifier, "created": time.time(), "acct": "", "cars": None,
+                        "by_link": by_link}
     scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if _fleet_login()
                             else "openid email offline_access")
     q = {"client_id": TESLA_CLIENT_ID, "redirect_uri": _login_redirect_uri(), "response_type": "code",
@@ -1359,6 +1515,26 @@ def api_phone_confirm():
          "locale": "en-US", "prompt": "login"}
     return jsonify({"ok": True, "sid": sid, "mode": "redirect" if _fleet_login() else "paste",
                     "url": TESLA_AUTH_URL + "?" + urllib.parse.urlencode(q)})
+
+
+@app.route("/api/phone/peek", methods=["POST"])
+def api_phone_peek():
+    """Step 2 on the phone: show the car's code so the owner can check it matches the screen. Only a phone
+    that passed the PIN gets here (the gate checks the login cookie), and it still needs the link id from the QR."""
+    body, err = _json_body()
+    if err:
+        return err
+    if not _rate("confirm_fail", CONFIRM_FAILS, 900, take=False) or not _rate("peek", CONFIRMS_PER_HOUR, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    lid = body.get("lid")
+    with _pend_lock:
+        _expire_pending()
+        link = _links.get(lid) if isinstance(lid, str) else None
+        code = link["code"] if link else None
+    if code is None:
+        _rate("confirm_fail", CONFIRM_FAILS, 900)
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    return jsonify({"ok": True, "code": code})
 
 
 def _login_exchange(code, verifier):
@@ -1593,7 +1769,7 @@ def api_phone_car():
 
 @app.route("/phone")
 def phone_page():
-    return Response(PHONE_HTML, mimetype="text/html", headers={"Cache-Control": "no-store"})
+    return Response(PHONE_HTML.replace("/*FLEET*/false", "true" if _fleet_login() else "false"), mimetype="text/html", headers={"Cache-Control": "no-store"})
 
 
 def _qr_response(suffix, query_re):
@@ -3148,6 +3324,32 @@ def api_lyrics():
                     "roman": romanize_lines(lines) if lines else None})
 
 
+# ---------------- Song search: lyrics timing check, no Tesla ----------------
+# A page behind the PIN login only. It makes no Tesla call and needs no linked Tesla. The two routes below
+# are the lyric search and lyric fetch of the lyrics page, with their own modest per-address limit.
+SEARCH_HTML = (Path(__file__).with_name("static") / "search.html").read_text(encoding="utf-8")
+SEARCHES_PER_10_MIN = 30
+
+
+@app.route("/search")
+def search_page():
+    return Response(SEARCH_HTML, mimetype="text/html", headers=_NO_STORE)
+
+
+@app.route("/api/search/candidates")
+def api_search_candidates():
+    if not _rate("song_search", SEARCHES_PER_10_MIN, 600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    return api_candidates()
+
+
+@app.route("/api/search/lyrics")
+def api_search_lyrics():
+    if not _rate("song_lyrics", SEARCHES_PER_10_MIN, 600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    return api_lyrics()
+
+
 @app.route("/api/translate", methods=["POST"])
 @_limit_expensive
 def api_translate():
@@ -3337,6 +3539,7 @@ def healthz():
 @app.route("/")
 def index():
     page = INDEX_HTML.replace("/*REPORTS*/false", "true", 1) if REPORTS_ENABLED else INDEX_HTML
+    page = page.replace("/*BUILD*/", BUILD_ID, 1)
     return Response(page, mimetype="text/html")
 
 
@@ -3344,6 +3547,8 @@ def index():
 INDEX_HTML = (Path(__file__).with_name("static") / "index.html").read_text(encoding="utf-8")
 # The phone page: type the code from the screen, sign in with Tesla.
 PHONE_HTML = (Path(__file__).with_name("static") / "phone.html").read_text(encoding="utf-8")
+# Changes whenever the in-car page changes; an open tab with another id reloads itself (see index.html).
+BUILD_ID = hashlib.sha256(INDEX_HTML.encode()).hexdigest()[:12]
 
 if __name__ == "__main__":
     app.run(host=BIND_HOST, port=BIND_PORT)

@@ -153,7 +153,7 @@ def sign_in(screen, phone, fake, sub, pick=0):
     c = phone.post("/api/phone/confirm", json={"lid": s["lid"], "code": s["code"]}).get_json()
     assert c["ok"], c
     sid = c["sid"]
-    url = "https://auth.tesla.com/void/callback?code=%s&state=%s" % (fake.code_for(sub), sid)
+    url = "tesla://auth/callback?code=%s&state=%s" % (fake.code_for(sub), sid)
     r = phone.post("/api/phone/finish", json={"sid": sid, "url": url})
     assert r.status_code == 200, r.get_data(as_text=True)
     cars = phone.post("/api/phone/cars", json={"sid": sid}).get_json()

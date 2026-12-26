@@ -193,13 +193,13 @@ def test_sign_out_and_switch_car():
         assert one.get("/api/state").get_json()["title"] == "Song 0002"
         # sign out one device: the other keeps the shared account
         assert one.post("/api/signout", json={}).get_json() == {"ok": True}
-        assert one.get("/api/state").get_json()["error"] == "not_signed_in"
+        assert one.get("/api/state").status_code == 401 and one.cookie() is None      # its device cookie is expired too
         assert two.get("/api/state").get_json()["ok"] and len(app._hub["accounts"]) == 1
         # the last device leaving removes the tokens
         assert two.post("/api/signout", json={}).status_code == 200
         assert app._hub["accounts"] == {}
         assert "NA_" not in open(app.HUB_FILE).read()
-        assert two.get("/api/state").get_json()["error"] == "not_signed_in"
+        assert two.get("/api/state").status_code == 401 and two.cookie() is None
 
 
 def test_a_screen_is_remembered_across_restarts_and_old_files_are_ignored():

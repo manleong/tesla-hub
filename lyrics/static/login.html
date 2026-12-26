@@ -2,70 +2,202 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Sign in</title>
+<meta name="color-scheme" content="light dark">
+<title>Step 1 of 2: Sign in</title>
 <style>
-:root{color-scheme:light dark;font-family:system-ui,sans-serif}
+/* Same look as the step 2 screen (the sign-in panel of the lyrics page): background, fonts, QR card, spaced code. */
+:root{color-scheme:light dark;--fg:#f3f5f8;--dim:#8d95a3;--bg:#07090d;--page-bg:radial-gradient(120% 90% at 50% -10%,#151a24 0%,var(--bg) 62%);
+ --button-bg:rgba(255,255,255,.06);--button-border:rgba(255,255,255,.12);--ring:#7cc4ff;--accent:#1db954;--active-fg:#06210f}
+@media (prefers-color-scheme: light){:root{--fg:#10141b;--dim:#5b6472;--bg:#eef1f6;--page-bg:radial-gradient(120% 90% at 50% -10%,#fff 0%,var(--bg) 62%);
+ --button-bg:rgba(0,0,0,.04);--button-border:rgba(0,0,0,.12);--ring:#1d6fd6;--active-fg:#fff}}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
-body{margin:0;height:100dvh;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(4px,1.6vh,12px);text-align:center;padding:10px;box-sizing:border-box}
-#t{font-size:clamp(16px,3.4vh,22px);font-weight:600}
-img{background:#fff;border-radius:10px;padding:5px;width:min(220px,34vh);height:min(220px,34vh)}
-.dim{opacity:.75;font-size:clamp(13px,2.4vh,15px)}
-#code{font-size:clamp(15px,3vh,20px);letter-spacing:.06em}
-#msg{min-height:1.3em;font-weight:600}
-.row{display:flex;gap:8px;justify-content:center}
-input,button{font-size:18px;padding:9px 12px;border-radius:8px;max-width:60vw}
+body{background:var(--page-bg);color:var(--fg);height:100dvh;overflow:auto;
+ font-family:-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+ display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:min(12px,1.6vh);
+ text-align:center;padding:min(20px,2vh) 20px;font-size:min(20px,3.2vh)}
+#t{font-size:20px;font-weight:600;line-height:1.3}
+.hint{font-size:15px;color:var(--dim);max-width:34em}
+#qr{background:#fff;border-radius:12px;padding:6px;width:min(220px,30vh);height:auto;aspect-ratio:1;flex:0 0 auto}
+#code{font-size:min(40px,6.5vh);line-height:1.1;font-weight:700;letter-spacing:.3em;padding-left:.3em}
+#note{font-size:15px;font-weight:600;color:var(--fg);border:1px solid var(--button-border);background:var(--button-bg);border-radius:12px;padding:8px 14px}
+.row{display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap}
+input{font:inherit;font-size:18px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:14px;min-height:52px;padding:0 14px;width:min(240px,60vw);text-align:center}
+#codein{text-transform:uppercase;letter-spacing:.3em}
+#codeshow{font-size:44px;line-height:1.1;font-weight:700;letter-spacing:.3em;padding-left:.3em}
+.yn{flex-direction:column;align-items:stretch;width:min(320px,90vw)}
+button{font:inherit;font-size:18px;font-weight:600;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:14px;min-height:52px;padding:0 22px;cursor:pointer}
+button:active{background:var(--button-border)}
+input:focus-visible,button:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+#msg{min-height:1.4em;font-size:16px;font-weight:600}
+/* Language switch: small, top-right corner, same on every hub page (key tesla-hub:lang). */
+#lang{position:fixed;top:8px;right:8px;z-index:5;display:flex;border:1px solid var(--button-border);border-radius:10px;overflow:hidden;background:var(--button-bg)}
+#lang button{font-size:14px;font-weight:600;min-height:36px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--dim)}
+#lang button+button{border-left:1px solid var(--button-border)}
+#lang button[aria-pressed="true"]{color:var(--fg);background:var(--button-border)}
 [hidden]{display:none!important}
 </style></head>
 <body>
+<div id="lang" role="group" data-i18n-aria="langLabel" aria-label="Language"><button type="button" data-lang="en" lang="en" aria-pressed="false">English</button><button type="button" data-lang="zh" lang="zh-CN" aria-pressed="false">中文</button></div>
 <div id="t"></div>
-<img id="qr" alt="QR" hidden>
-<div class="dim" id="code"></div>
-<div class="dim" id="alt"></div>
-<div class="row" id="pinrow"><input id="pin" type="password" autocomplete="current-password" inputmode="text"> <button id="go"></button></div>
+<div class="hint" id="sub"></div>
+<div id="note" hidden></div>
+<img id="qr" alt="QR" data-i18n-alt="qrAlt" hidden>
+<div id="code"></div>
+<div class="hint" id="codehelp"></div>
+<div class="hint" id="alt"></div>
+<div id="codeshow" hidden></div>
+<div class="row yn" id="ynrow" hidden><button id="yes"></button><button id="no"></button></div>
+<div class="row" id="pinrow"><input id="pin" type="password" autocomplete="current-password" inputmode="text" aria-label="PIN" data-i18n-aria="pinLabel" data-i18n-ph="pinPh"></div>
+<div class="row" id="codein-row" hidden><input id="codein" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Code" data-i18n-aria="codeLabel"></div>
+<div class="row"><button id="go"></button></div>
 <div id="msg"></div>
 <script>
 const $=id=>document.getElementById(id);
-const zh=/^zh/i.test(navigator.language||"");
-const S={car:["Scan with your phone to sign this screen in","用手机扫码，登录这块屏幕"],
-  phone:["Enter the PIN to continue","输入 PIN 继续"],
-  pair:["Enter the PIN to sign in the screen you scanned","输入 PIN，登录你扫码的屏幕"],
-  alt:["Or type the PIN here","或在这里输入 PIN"],go:["OK","确定"],
-  off:["Closed: TOKEN_PAGE_PIN is not set on the server.","已关闭：服务器未设置 TOKEN_PAGE_PIN。"],
-  bad:["Wrong PIN","PIN 错误"],many:["Too many tries, wait 15 minutes","尝试太多次，15 分钟后再试"],
-  wait:["Waiting for your phone…","等待手机确认…"],code:["Code","代码"],
-  ok:["Done. Look at the screen.","完成，请看屏幕。"],
-  next:["Opening the Tesla sign-in…","正在打开 Tesla 登录…"],codeHelp:["Type this code on your phone after the PIN","输入 PIN 后，在手机上输入此代码"],gone:["This code expired. Show a new QR on the screen.","此代码已过期，请在屏幕上重新显示二维码。"]};
-const L=k=>S[k][zh?1:0];
-document.documentElement.lang=zh?"zh-CN":"en"; $("go").textContent=L("go");
-const qs=new URLSearchParams(location.search), pair=qs.get("pair");
-const phone=/\/phone$/.test(location.pathname);
-async function post(u,b){ const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b||{})}); return [r,await r.json().catch(()=>({}))]; }
-function fail(d){ $("msg").textContent = d.error==="login_disabled" ? L("off") : d.error==="too_many_attempts" ? L("many") : d.error==="wrong_pin" ? L("bad") : "…"; }
-$("go").onclick=async()=>{
-  const [r,d]=await post("api/auth/login",{pin:$("pin").value,pair:pair||undefined});
-  if(!d.ok) return fail(d);
-  if(pair){ goOn(); } else location.reload();   // /phone?c=... and "/" come back to the same page
+// One dictionary per language; never mix them in one string.
+const I18N={
+  en:{
+    pageTitle:"Step 1 of 2: Sign in",
+    langLabel:"Language",
+    step:"Step 1 of 2: Sign in",
+    car:"Scan this QR code with your phone, confirm the code, then enter the PIN.",
+    codeHelp:"Your phone will show this code.",
+    alt:"Alternatively, enter the PIN on this screen.",
+    qrAlt:"QR code",
+    // Sub-step A: show the code from the QR link, ask the user to confirm it matches the car screen
+    pairShowSub:"Is this the same code shown on the car screen?",
+    yes:"Yes, it matches",
+    no:"No",
+    pairCodeSub:"Enter the 4-character code shown on the car screen.",
+    pairCodePlaceholder:"ABCD",
+    codeLabel:"Enter the 4-character code",
+    pairCodeConfirm:"Next",
+    // Sub-step B: code confirmed, now ask for PIN
+    pairPinSub:"Enter the PIN to complete sign-in.",
+    phone:"Enter the PIN to continue.",
+    pinLabel:"PIN",
+    pinPh:"Enter PIN",
+    go:"Sign in",
+    off:"Sign-in is unavailable: TOKEN_PAGE_PIN is not configured on the server.",
+    bad:"Incorrect PIN.",
+    badCode:"Incorrect code. Please try again.",
+    many:"Too many attempts. Please try again later.",
+    failed:"Something went wrong. Please try again.",
+    wait:"Waiting for confirmation from your phone…",
+    gone:"This sign-in request has expired. Please scan the QR code again.",
+    done:"Signed in. You can return to the car screen to continue with step 2.",
+    tokenNote:"Your Tesla connection has ended. Please sign in again, then reconnect your Tesla.",
+  },
+  zh:{
+    pageTitle:"第 1 步（共 2 步）：登录",
+    langLabel:"语言",
+    step:"第 1 步（共 2 步）：登录",
+    car:"请用手机扫描此二维码，确认代码后输入 PIN。",
+    codeHelp:"手机上将显示此代码。",
+    alt:"也可以直接在此屏幕上输入 PIN。",
+    qrAlt:"二维码",
+    pairShowSub:"此代码是否与车机屏幕上显示的一致？",
+    yes:"是，一致",
+    no:"不是",
+    pairCodeSub:"请输入车机屏幕上显示的 4 位代码。",
+    pairCodePlaceholder:"ABCD",
+    codeLabel:"输入 4 位代码",
+    pairCodeConfirm:"下一步",
+    pairPinSub:"请输入 PIN 以完成登录。",
+    phone:"请输入 PIN 以继续。",
+    pinLabel:"PIN",
+    pinPh:"输入 PIN",
+    go:"登录",
+    off:"无法登录：服务器未配置 TOKEN_PAGE_PIN。",
+    bad:"PIN 错误。",
+    badCode:"代码错误，请重试。",
+    many:"尝试次数过多，请稍后再试。",
+    failed:"出现错误，请重试。",
+    wait:"正在等待手机确认…",
+    gone:"此登录请求已过期，请重新扫描二维码。",
+    done:"已登录。请返回车机屏幕继续第 2 步。",
+    tokenNote:"Tesla 连接已断开。请重新登录，然后重新连接 Tesla。",
+  },
 };
-$("pin").onkeydown=e=>{ if(e.key==="Enter") $("go").click(); };
-async function goOn(){   // phone: continue into this screen's Tesla sign-in, no second QR or PIN
-  $("t").textContent=L("next"); $("pinrow").hidden=true; $("alt").textContent=""; $("msg").textContent="";
-  for(let i=0;i<20;i++){
-    const [r,d]=await post("api/auth/pair/info",{pid:pair});
-    if(d.state==="link") return location.assign(new URL("phone",location.href).href+"?c="+encodeURIComponent(pair));
-    if(d.state==="linked"||d.state==="gone") break;
-    await new Promise(r=>setTimeout(r,1500));
-  }
-  showDone();
+// Language: localStorage "tesla-hub:lang" = "en" | "zh" (shared with the other hub pages); unset -> browser language.
+const LANG_KEY="tesla-hub:lang";
+let lang=(()=>{ try{ const v=localStorage.getItem(LANG_KEY); if(v==="en"||v==="zh") return v; }catch(e){}
+  return /^zh/i.test(navigator.language||"")?"zh":"en"; })();
+function t(key,vars){ let s=I18N[lang][key]; if(s==null) s=I18N.en[key]; if(s==null) s=key;
+  return vars ? s.replace(/\{(\w+)\}/g,(m,n)=>n in vars?String(vars[n]):m) : s; }
+// Text set through setT remembers its key, so a language switch re-renders it; "" clears it.
+function setT(id,key){ const el=typeof id==="string"?$(id):id;
+  if(key){ el.dataset.i18n=key; el.textContent=t(key); } else { delete el.dataset.i18n; el.textContent=""; } }
+function applyLang(){
+  document.documentElement.lang = lang==="zh" ? "zh-CN" : "en";
+  document.title=t("pageTitle");
+  for(const el of document.querySelectorAll("[data-i18n]")) el.textContent=t(el.dataset.i18n);
+  for(const el of document.querySelectorAll("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
+  for(const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
+  for(const el of document.querySelectorAll("[data-i18n-alt]")) el.alt=t(el.dataset.i18nAlt);
+  for(const b of document.querySelectorAll("#lang [data-lang]")) b.setAttribute("aria-pressed",b.dataset.lang===lang?"true":"false");
 }
-function showDone(){ $("t").textContent=L("ok"); $("pinrow").hidden=true; $("alt").textContent=""; $("msg").textContent=""; }
-let timer=null;
+function setLang(v){ if(v!=="en"&&v!=="zh") return; lang=v; try{ localStorage.setItem(LANG_KEY,v); }catch(e){} applyLang(); }
+for(const b of document.querySelectorAll("#lang [data-lang]")) b.onclick=()=>setLang(b.dataset.lang);
+applyLang();
+
+const qs=new URLSearchParams(location.search), pair=qs.get("pair");
+// When the phone scans the step-1 QR (login?pair=pid&code=XXXX), like step 2:
+//   Sub-step A: show the car's code from the link and ask "same as the car?". Yes -> B. No -> type it by hand -> B.
+//   Sub-step B: type the PIN; PIN and code go to the server together, which checks the code (the link is not trusted).
+// An old QR with no code in the link goes straight to typing the code.
+const qrCode=(c=>/^[A-Z2-9]{4}$/.test(c)?c:"")((qs.get("code")||"").trim().toUpperCase());
+const phone=/\/(phone|search)$/.test(location.pathname);
+let pairSubStep = pair ? "code" : null;   // "code" (typing) -> "pin"
+let pairCode = "";                        // the code the user confirmed or typed; sent with the PIN
+async function post(u,b){ const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b||{})}); return [r,await r.json().catch(()=>({}))]; }
+function fail(d){ setT("msg", d.error==="login_disabled" ? "off" : d.error==="too_many_attempts" ? "many" : d.error==="wrong_pin" ? "bad"
+  : d.error==="wrong_code" ? "badCode" : d.error==="login_expired" ? "gone" : "failed"); }
+const show=(ids,on)=>{ for(const id of ids) ($(id).closest(".row")||$(id)).hidden=!on; };
+function askMatch(){                      // sub-step A, code from the QR link
+  pairSubStep="match"; setT("sub","pairShowSub"); $("codeshow").textContent=qrCode;
+  show(["pinrow","codein-row","go"],false); show(["codeshow","ynrow"],true); $("yes").focus();
+}
+function askManual(){                     // sub-step A, typed by hand ("No", an old QR, or a wrong code)
+  pairSubStep="code"; setT("sub","pairCodeSub"); $("codein").placeholder=t("pairCodePlaceholder");
+  show(["pinrow","codeshow","ynrow"],false); show(["codein-row","go"],true); setT("go","pairCodeConfirm"); $("codein").focus();
+}
+function toPin(code){                     // sub-step B
+  pairCode=code;
+  if(authed) return submit();             // already logged in: no PIN again, the code still goes to the server
+  pairSubStep="pin"; setT("sub","pairPinSub");
+  show(["codein-row","codeshow","ynrow"],false); show(["pinrow","go"],true); setT("go","go"); $("pin").focus();
+}
+async function submit(){
+  setT("msg","");
+  if(pair && !authed && !$("pin").value) return fail({error:"wrong_pin"});
+  const [r,d]= pair && authed ? await post("api/auth/pair/approve",{pid:pair,code:pairCode})
+                              : await post("api/auth/login",{pin:$("pin").value,pair:pair||undefined,code:pair?pairCode:undefined,phone:phone||undefined});
+  if(!d.ok){ if(pair && d.error==="wrong_code"){ $("codein").value=""; askManual(); } return fail(d); }
+  if(pair) showDone(); else location.reload();   // "/", /phone?c=... and /search come back to the same page
+}
+setT("go","go"); setT("t","step"); setT("alt",""); setT("yes","yes"); setT("no","no");
+$("yes").onclick=()=>{ setT("msg",""); toPin(qrCode); };
+$("no").onclick=()=>{ setT("msg",""); askManual(); };
+$("go").onclick=()=>{
+  setT("msg","");
+  if(pair && pairSubStep==="code"){
+    const typed=$("codein").value.trim().toUpperCase();
+    if(typed.length!==4) return fail({error:"wrong_code"});
+    return toPin(typed);
+  }
+  return submit();
+};
+$("pin").onkeydown=$("codein").onkeydown=e=>{ if(e.key==="Enter") $("go").click(); };
+function showDone(){ setT("sub","done"); show(["pinrow","codein-row","go","codeshow","ynrow"],false); setT("msg",""); }
+let timer=null, authed=false;
 async function car(){
   clearTimeout(timer);
   const [r,d]=await post("api/auth/pair/start");
   if(!d.ok) return fail(d);
-  const link=new URL("login",location.href).href+"?pair="+encodeURIComponent(d.pid);
+  const link=new URL("login",location.href).href+"?pair="+encodeURIComponent(d.pid)+"&code="+encodeURIComponent(d.code);
   $("qr").src="api/auth/qr.svg?u="+encodeURIComponent(link); $("qr").hidden=false;
-  $("code").textContent=L("code")+": "+d.code+"  ("+L("codeHelp")+")"; $("msg").textContent=L("wait");
+  $("code").textContent=d.code; setT("codehelp","codeHelp"); setT("msg","wait");
   const until=Date.now()+d.ttl*1000-5000;
   (async function poll(){
     if(Date.now()>until) return car();
@@ -77,18 +209,16 @@ async function car(){
   })();
 }
 (async function init(){
+  try{ if(localStorage.getItem("hub:note")==="token"){ localStorage.removeItem("hub:note"); setT("note","tokenNote"); $("note").hidden=false; } }catch(e){}
   const st=await fetch("api/auth/status").then(r=>r.json()).catch(()=>({}));
-  if(st.ok&&!st.enabled){ $("t").textContent=L("off"); $("pinrow").hidden=true; return; }
+  if(st.ok&&!st.enabled){ setT("t","off"); $("pinrow").hidden=true; $("go").hidden=true; return; }
+  authed=!!st.authed;
   if(pair){
-    if(st.authed){   // already signed in on this phone: approve without a PIN
-      const [r,d]=await post("api/auth/pair/approve",{pid:pair});
-      if(d.ok){ goOn(); return; }
-      $("t").textContent=L("gone"); $("pinrow").hidden=true; return;
-    }
-    $("t").textContent=L("pair"); return;
+    setT("t","step"); setT("codehelp","");
+    return qrCode ? askMatch() : askManual();
   }
-  if(st.authed&&location.pathname.endsWith("/login")) return location.assign(new URL(".",location.href).href);
-  if(phone){ $("t").textContent=L("phone"); return; }
-  $("t").textContent=L("car"); $("alt").textContent=L("alt"); car();
+  if(authed&&location.pathname.endsWith("/login")) return location.assign(new URL(".",location.href).href);
+  if(phone){ setT("sub","phone"); return; }
+  setT("sub","car"); setT("alt","alt"); car();
 })();
 </script></body></html>

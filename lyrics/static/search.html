@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Song search</title>
+<style>
+:root{color-scheme:light dark;--fg:#f3f5f8;--dim:#8d95a3;--bg:#07090d;--page-bg:radial-gradient(120% 90% at 50% -10%,#151a24 0%,var(--bg) 62%);
+ --button-bg:rgba(255,255,255,.06);--button-border:rgba(255,255,255,.12);--ring:#7cc4ff;--accent:#1db954;--active-fg:#06210f;--line:#5b616a;--line-cur:#fff}
+@media (prefers-color-scheme: light){:root{--fg:#10141b;--dim:#5b6472;--bg:#eef1f6;--page-bg:radial-gradient(120% 90% at 50% -10%,#fff 0%,var(--bg) 62%);
+ --button-bg:rgba(0,0,0,.04);--button-border:rgba(0,0,0,.12);--ring:#1d6fd6;--active-fg:#fff;--line:#a2a9b3;--line-cur:#0d1117}}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{background:var(--page-bg);color:var(--fg);height:100dvh;display:flex;flex-direction:column;overflow:hidden;
+ font-family:-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-size:18px}
+header{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--button-border)}
+header h1{font-size:18px;font-weight:600;margin-right:auto}
+input,button,a.btn{font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px}
+input{min-width:0;flex:1 1 140px}
+button,a.btn{font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:disabled{opacity:.45;cursor:default}
+button.on{background:var(--accent);color:var(--active-fg);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,a.btn:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}
+#form{display:flex;gap:8px;flex:1 1 360px;flex-wrap:wrap;order:2}
+/* Language switch: small, top-right corner (after the search form on a wide screen, beside the title on a narrow one). */
+#lang{display:flex;flex:0 0 auto;order:1;border:1px solid var(--button-border);border-radius:10px;overflow:hidden;background:var(--button-bg)}
+#lang button{font-size:14px;min-height:36px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--dim)}
+#lang button+button{border-left:1px solid var(--button-border)}
+#lang button[aria-pressed="true"]{color:var(--fg);background:var(--button-border)}
+@media (min-width:700px){#lang{order:3}}
+@media (max-width:699px){header h1{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#lang button{padding:0 9px}}
+main{flex:1 1 auto;overflow:auto;position:relative}
+#msg{padding:12px 16px;color:var(--dim);font-size:15px;text-align:center}
+#list{display:flex;flex-direction:column;gap:8px;padding:10px 14px}
+#list button{text-align:left;display:block;padding:8px 14px;min-height:56px;font-weight:500}
+#list .sub{color:var(--dim);font-size:14px}
+#player[hidden],[hidden]{display:none!important}
+#bar{flex:0 0 auto;display:flex;gap:10px;align-items:center;justify-content:center;padding:8px 14px;border-top:1px solid var(--button-border)}
+#time{font-variant-numeric:tabular-nums;min-width:4.2em;text-align:center;color:var(--dim)}
+#title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dim);font-size:15px}
+.ln{padding:8px 24px;font-size:clamp(24px,5vw,40px);line-height:1.25;font-weight:700;color:var(--line);opacity:.55;transition:color .25s,opacity .25s}
+.ln.cur{color:var(--line-cur);opacity:1}
+#lines{padding:30vh 0}
+</style></head>
+<body>
+<header>
+  <a class="btn" id="back" href="./" aria-label="Back to home" data-i18n-aria="homeLabel"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span data-i18n="home">Home</span></a>
+  <h1 data-i18n="heading">Song search</h1>
+  <div id="lang" role="group" data-i18n-aria="langLabel" aria-label="Language"><button type="button" data-lang="en" lang="en" aria-pressed="false">English</button><button type="button" data-lang="zh" lang="zh-CN" aria-pressed="false">中文</button></div>
+  <form id="form"><input id="q" placeholder="Song title" autocomplete="off" maxlength="120" aria-label="Song title" data-i18n-ph="song" data-i18n-aria="song"><input id="a" placeholder="Artist" autocomplete="off" maxlength="120" aria-label="Artist" data-i18n-ph="artist" data-i18n-aria="artist">
+  <button id="go" type="submit" aria-label="Search" data-i18n-aria="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button></form>
+</header>
+<main>
+  <div id="msg" data-i18n="intro"></div>
+  <div id="list"></div>
+  <div id="player" hidden><div id="lines"></div></div>
+</main>
+<div id="bar" hidden>
+  <button id="play" class="on" data-i18n="start">Start</button>
+  <button id="restart" aria-label="Restart" data-i18n-aria="restart">⟲</button>
+  <span id="time">0:00</span>
+  <span id="title"></span>
+  <button id="close" data-i18n="back">Back to results</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+// One dictionary per language; never mix them in one string.
+const I18N={
+  en:{
+    pageTitle:"Song search",
+    langLabel:"Language",
+    heading:"Song search",
+    home:"Home",
+    homeLabel:"Back to home",
+    song:"Song title",
+    artist:"Artist",
+    search:"Search",
+    intro:"Enter a song title and select a result to view its timed lyrics. No Tesla connection is required.",
+    searching:"Searching…",
+    searchFailed:"Search failed. Please try again.",
+    noResults:"No results found.",
+    tooMany:"Too many searches. Please try again in a few minutes.",
+    busy:"The server is busy. Please try again.",
+    loading:"Loading lyrics…",
+    loadFailed:"Unable to load lyrics. Please try again.",
+    instrumental:"This track is instrumental.",
+    noLyrics:"No lyrics available for this track.",
+    start:"Start",
+    pause:"Pause",
+    restart:"Restart",
+    back:"Back to results",
+  },
+  zh:{
+    pageTitle:"搜索歌曲",
+    langLabel:"语言",
+    heading:"搜索歌曲",
+    home:"主页",
+    homeLabel:"返回主页",
+    song:"歌名",
+    artist:"歌手",
+    search:"搜索",
+    intro:"请输入歌名并选择一个结果，即可查看带时间轴的歌词。无需连接 Tesla。",
+    searching:"正在搜索…",
+    searchFailed:"搜索失败，请重试。",
+    noResults:"未找到结果。",
+    tooMany:"搜索次数过多，请几分钟后再试。",
+    busy:"服务器繁忙，请重试。",
+    loading:"正在加载歌词…",
+    loadFailed:"无法加载歌词，请重试。",
+    instrumental:"此曲为纯音乐。",
+    noLyrics:"此曲暂无歌词。",
+    start:"开始",
+    pause:"暂停",
+    restart:"重来",
+    back:"返回列表",
+  },
+};
+// Language: localStorage "tesla-hub:lang" = "en" | "zh" (shared with the other hub pages); unset -> browser language.
+const LANG_KEY="tesla-hub:lang";
+let lang=(()=>{ try{ const v=localStorage.getItem(LANG_KEY); if(v==="en"||v==="zh") return v; }catch(e){}
+  return /^zh/i.test(navigator.language||"")?"zh":"en"; })();
+function t(key,vars){ let s=I18N[lang][key]; if(s==null) s=I18N.en[key]; if(s==null) s=key;
+  return vars ? s.replace(/\{(\w+)\}/g,(m,n)=>n in vars?String(vars[n]):m) : s; }
+// Text set through setT remembers its key, so a language switch re-renders it; "" clears it.
+function setT(id,key){ const el=typeof id==="string"?$(id):id;
+  if(key){ el.dataset.i18n=key; el.textContent=t(key); } else { delete el.dataset.i18n; el.textContent=""; } }
+function applyLang(){
+  document.documentElement.lang = lang==="zh" ? "zh-CN" : "en";
+  document.title=t("pageTitle");
+  for(const el of document.querySelectorAll("[data-i18n]")) el.textContent=t(el.dataset.i18n);
+  for(const el of document.querySelectorAll("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
+  for(const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
+  for(const b of document.querySelectorAll("#lang [data-lang]")) b.setAttribute("aria-pressed",b.dataset.lang===lang?"true":"false");
+}
+function setLang(v){ if(v!=="en"&&v!=="zh") return; lang=v; try{ localStorage.setItem(LANG_KEY,v); }catch(e){} applyLang(); }
+for(const b of document.querySelectorAll("#lang [data-lang]")) b.onclick=()=>setLang(b.dataset.lang);
+applyLang();
+
+const esc=t=>String(t==null?"":t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const say=key=>setT("msg",key);           // message keys only, so a language switch re-renders them
+const ERR={too_many_attempts:"tooMany",busy:"busy"};
+let lines=[], cur=-1, running=false, t0=0, base=0, raf=0, last=0;
+async function getJ(url){ const r=await fetch(url,{cache:"no-store"}); if(r.status===401){ location.reload(); throw new Error("401"); } return [r,await r.json().catch(()=>({}))]; }
+$("form").onsubmit=async e=>{
+  e.preventDefault(); const title=$("q").value.trim(); if(!title) return;
+  if(Date.now()-last<2000) return; last=Date.now();       // one search every 2 seconds at most
+  stop(); $("player").hidden=true; $("bar").hidden=true; $("list").hidden=false; $("list").textContent=""; say("searching");
+  try{
+    const q=new URLSearchParams({title,artist:$("a").value.trim()});
+    const [r,d]=await getJ("api/search/candidates?"+q);
+    if(!d.ok) return say(ERR[d.error]||"searchFailed");
+    if(!d.candidates.length) return say("noResults");
+    say("");
+    for(const c of d.candidates){
+      const b=document.createElement("button");
+      b.innerHTML=`<b>${esc(c.title||"—")}</b> · ${esc(c.artist||"—")}<div class="sub">${esc(c.source||"")} · ${esc(c.album||"")}</div>`;
+      b.onclick=()=>pick(c); $("list").appendChild(b);
+    }
+  }catch(e2){ say("searchFailed"); }
+};
+async function pick(c){
+  say("loading");
+  try{
+    const q=new URLSearchParams({title:c.title||"",artist:c.artist||"",duration:Math.round(c.duration||0),source:c.id});
+    const [r,d]=await getJ("api/search/lyrics?"+q);
+    if(!d.ok) return say(ERR[d.error]||"loadFailed");
+    if(!d.found||!d.lines.length) return say(d.instrumental?"instrumental":"noLyrics");
+    say(""); lines=d.lines; $("list").hidden=true; $("player").hidden=false; $("bar").hidden=false;
+    $("title").textContent=(c.title||"")+" · "+(c.artist||"");
+    $("lines").innerHTML=lines.map(l=>`<div class="ln">${esc(l[1])}</div>`).join("");
+    cur=-1; base=0; showTime(0); setRun(false);
+  }catch(e2){ say("loadFailed"); }
+}
+const fmt=s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
+function showTime(s){ $("time").textContent=fmt(s); let i=-1; for(let k=0;k<lines.length;k++){ if(lines[k][0]<=s) i=k; else break; }
+  if(i!==cur){ const els=$("lines").children; if(els[cur]) els[cur].classList.remove("cur"); cur=i; if(els[i]){ els[i].classList.add("cur"); els[i].scrollIntoView({block:"center",behavior:"smooth"}); } } }
+function now(){ return base+(running?(performance.now()-t0)/1000:0); }
+function frame(){ showTime(now()); if(running) raf=requestAnimationFrame(frame); }
+function setRun(on){ if(on&&!running){ t0=performance.now(); } if(!on&&running){ base=now(); } running=on;
+  setT("play",on?"pause":"start"); $("play").classList.toggle("on",!on); cancelAnimationFrame(raf); frame(); }
+function stop(){ running=false; cancelAnimationFrame(raf); }
+$("play").onclick=()=>setRun(!running);
+$("restart").onclick=()=>{ base=0; t0=performance.now(); cur=-1; showTime(0); if(!running) frame(); };
+$("close").onclick=()=>{ stop(); $("player").hidden=true; $("bar").hidden=true; $("list").hidden=false; };
+</script></body></html>

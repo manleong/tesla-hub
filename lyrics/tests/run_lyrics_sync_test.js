@@ -78,6 +78,8 @@ class Element {
     return child;
   }
   after() {}
+  setAttribute(name, value) { this.attrs = this.attrs || {}; this.attrs[name] = String(value); }
+  getAttribute(name) { return (this.attrs || {})[name]; }
   closest() { return null; }
   querySelectorAll() { return []; }
 }
@@ -372,7 +374,7 @@ async function runBrowserIntegration() {
   await firstTranslation;
   assert.equal(run("translations[0]"), "second translated");
   assert.equal(run("transKey"), "Second|Artist");
-  assert.equal(getElement("trbtn").textContent, "翻译");
+  assert.equal(getElement("trbtn").textContent, run('t("bar.translate")'));
 
   // Mock mode must not depend on a backend lyric miss to reveal its synthetic
   // lines; loadLyrics exits through the in-browser demo path.
@@ -426,7 +428,8 @@ async function countStateCalls(mode, opts = {}) {
                createElement: () => new Element(), addEventListener() {}},
     window: {matchMedia: () => ({matches: false, addEventListener() {}})},
     location: {search: "", href: "http://car.example/lyrics/"},
-    localStorage: {getItem: (k) => (k === "tesla-hub:mode" ? mode : null), setItem() {}, removeItem() {}},
+    localStorage: {getItem: (k) => (k === "tesla-hub:mode" ? (opts.saved === undefined ? mode : opts.saved) : null),
+                   setItem: (k, v) => { if (opts.store) opts.store[k] = v; }, removeItem() {}},
     performance: {now: () => nowMs},
     requestAnimationFrame: () => 1,
     setTimeout: (fn, ms) => { timers.push({fn, at: nowMs + ms, id: ++timerId}); return timerId; },
@@ -444,6 +447,9 @@ async function countStateCalls(mode, opts = {}) {
   });
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace("requestAnimationFrame(tick); runPoll();", "");
   vm.runInContext(script, context);
+  if (opts.result) opts.result.mode = vm.runInContext("mode", context);   // the mode the page restored on open
+  if (opts.result) opts.result.sync = getElement("syncbtn").style.display;
+  if (opts.click) { vm.runInContext('document.getElementById("modebtn").onclick()', context); return calls; }
   vm.runInContext("onNewSong=()=>{}", context);
   await vm.runInContext("runPoll()", context);
   for (;;) {
@@ -476,12 +482,221 @@ async function runModeCallCounts() {
   assert.equal(await countStateCalls("songend", {signedOut: true}), 1, "signed out: QR, no Tesla reads");
   assert.equal(await countStateCalls("songend", {hidden: true}), 1, "page hidden: the first read only, then silence");
   assert.ok(live > 1000, `live made only ${live} calls`);
-  assert.equal(await countStateCalls("bogus"), songEnd, "unknown saved mode falls back to songend");
+  assert.equal(await countStateCalls("bogus"), songEnd, "unknown mode falls back to songend");
+  // The last chosen mode is kept across opens; 歌尾 only when nothing (or junk) is saved; 同步 only in 手动.
+  for (const [saved, want, sync] of [["manual", "manual", ""], ["live", "live", "none"], ["songend", "songend", "none"],
+                                     [null, "songend", "none"], ["bogus", "songend", "none"]]) {
+    const result = {};
+    await countStateCalls("songend", {saved, result});
+    assert.equal(result.mode, want, `saved ${saved} -> opens in ${want}`);
+    assert.equal(result.sync, sync, `同步 shown only in 手动 (saved ${saved})`);
+  }
+  const store = {};
+  await countStateCalls("songend", {saved: null, store, click: true});
+  assert.equal(store["tesla-hub:mode"], "manual", "tapping the mode button saves the new mode");
   console.log(`mode call counts per hour: manual=${manual} songend=${songEnd} live=${live}`);
   assert.ok(songEnd * 30 <= 1500, "one hour a day stays far below the 4000 monthly limit");
 }
 
-runBrowserIntegration().then(runModeCallCounts).then(() => {
+// A page context whose document knows the static nodes marked for translation (data-i18n*, data-lang),
+// so the language switch, the menu and the search-to-main-screen flow can be driven end to end.
+function makeUiPage({stored = null, navigatorLang, routes}) {
+  const elements = new Map();
+  const getElement = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element(id));
+    return elements.get(id);
+  };
+  const marked = [];
+  const camel = (name) => name.replace(/^data-/, "").replace(/-(\w)/g, (m, c) => c.toUpperCase());
+  for (const tag of html.matchAll(/<[a-z]+\s([^>]*\bdata-(?:i18n|lang)[^>]*)>/g)) {
+    const attrs = Object.fromEntries([...tag[1].matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    const el = attrs.id ? getElement(attrs.id) : new Element();
+    for (const [k, v] of Object.entries(attrs)) if (k.startsWith("data-")) el.dataset[camel(k)] = v;
+    marked.push(el);
+  }
+  const store = {};
+  if (stored) store["tesla-hub:lang"] = stored;
+  const calls = [];
+  let nowMs = 50_000;
+  const document = {
+    hidden: false,
+    title: "",
+    documentElement: new Element("html"),
+    getElementById: getElement,
+    createElement: () => new Element(),
+    addEventListener() {},
+    querySelectorAll: (sel) => marked.filter((el) => sel.split(",").some((one) => {
+      const m = one.trim().match(/^\[([\w-]+)\]$/);
+      return m && camel(m[1]) in el.dataset;
+    })),
+  };
+  const globals = {
+    console, document,
+    window: {matchMedia: () => ({matches: false, addEventListener() {}})},
+    location: {search: "", href: "http://car.example/lyrics/", reload() {}},
+    localStorage: {getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; }},
+    performance: {now: () => nowMs},
+    requestAnimationFrame: () => 1,
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    URLSearchParams, URL, Date,
+    fetch: async (url) => {
+      const target = String(url).split("?")[0];
+      calls.push(target);
+      const body = routes[target] ? routes[target](String(url)) : {};
+      return {ok: true, status: 200, json: async () => body};
+    },
+  };
+  if (navigatorLang) globals.navigator = {language: navigatorLang};
+  const context = vm.createContext(globals);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace("requestAnimationFrame(tick); runPoll();", "");
+  vm.runInContext(script, context);
+  return {
+    run: (code) => vm.runInContext(code, context), context, el: getElement, store, calls,
+    advance: (ms) => { nowMs += ms; },
+  };
+}
+
+const settle = () => new Promise((r) => setImmediate(r));
+const CJK = /[㐀-鿿]/;
+
+async function runLanguageTests() {
+  // Dictionary: the same keys in both languages; English never contains Chinese and Chinese never
+  // contains English words (apart from product names), so no "English · 中文" pairs anywhere.
+  const page = makeUiPage({routes: {}});
+  const dict = page.run("I18N");
+  assert.deepEqual(Object.keys(dict.zh).sort(), Object.keys(dict.en).sort(), "en and zh have the same keys");
+  for (const [k, v] of Object.entries(dict.en)) if (k !== "lang.zh") assert.ok(!CJK.test(v), `en ${k} has Chinese: ${v}`);
+  for (const [k, v] of Object.entries(dict.zh)) {
+    if (k === "lang.en") continue;
+    assert.ok(!/[A-Za-z]{2,}/.test(v.replace(/\b(Tesla|API)\b|\{\w+\}/g, "")), `zh ${k} has English: ${v}`);
+  }
+  assert.ok(!/<[^>]*>[^<]*[A-Za-z]{3,}[^<]*·[^<]*[㐀-鿿]/.test(html.replace(/<script>[\s\S]*<\/script>/, "")),
+    "no mixed 'English · 中文' labels in the markup");
+
+  // Default: English unless the browser is Chinese; a stored choice wins.
+  assert.equal(page.run("lang"), "en");
+  assert.equal(page.context.document.documentElement.lang, "en");
+  assert.equal(makeUiPage({navigatorLang: "zh-CN", routes: {}}).run("lang"), "zh");
+  assert.equal(makeUiPage({navigatorLang: "zh-CN", stored: "en", routes: {}}).run("lang"), "en");
+
+  const bar = ["homelbl", "infobtn", "srcbtn", "modebtn", "syncbtn", "skipnote", "finelbl", "calls"];
+  const ariaIds = ["home", "rmbtn", "modebtn", "srchbtn", "om", "op", "srestart"];
+  page.run("lastCalls={month:3,month_cap:4000,month_left:3997}; renderCalls();");
+  const en = Object.fromEntries(bar.map((id) => [id, page.el(id).textContent]));
+  assert.deepEqual(en, {homelbl: "Menu", infobtn: "Lyrics info", srcbtn: "Lyric sources", modebtn: "Song end", syncbtn: "Sync",
+    skipnote: "After a song change or skip, tap Sync", finelbl: "Fine-tune", calls: "API this month 3/4000 · 3997 left"});
+  for (const id of ariaIds) assert.ok(page.el(id).getAttribute("aria-label") && !CJK.test(page.el(id).getAttribute("aria-label")), `${id} aria-label in English`);
+
+  // Switching from the menu: stored, <html lang> set, every bottom-bar label in Chinese only, no reload.
+  page.run('document.getElementById("menupanel").onclick({target:{closest:()=>document.getElementById("lang-zh")}})');
+  assert.equal(page.store["tesla-hub:lang"], "zh");
+  assert.equal(page.context.document.documentElement.lang, "zh-CN");
+  const zh = Object.fromEntries(bar.map((id) => [id, page.el(id).textContent]));
+  assert.deepEqual(zh, {homelbl: "菜单", infobtn: "歌词信息", srcbtn: "可选歌词源", modebtn: "歌尾", syncbtn: "同步",
+    skipnote: "换歌或快进后按同步", finelbl: "微调", calls: "API 本月 3/4000 · 剩 3997"});
+  for (const v of Object.values(zh)) assert.ok(!/[A-Za-z]{2,}/.test(v.replace(/\bAPI\b/, "")), `mixed label in zh: ${v}`);
+  for (const id of ariaIds) assert.ok(!/[A-Za-z]{2,}/.test(page.el(id).getAttribute("aria-label")), `${id} aria-label in Chinese`);
+  assert.equal(page.el("lang-zh").classList.contains("on"), true, "the current language is marked");
+  assert.equal(page.el("lang-en").classList.contains("on"), false);
+  page.run('document.getElementById("modebtn").onclick()');
+  assert.equal(page.el("modebtn").textContent, "手动");
+  page.run('setLang("en")');
+  assert.equal(page.store["tesla-hub:lang"], "en");
+  assert.equal(page.el("modebtn").textContent, "Manual");
+  assert.equal(page.el("infobtn").textContent, "Lyrics info");
+  for (const id of bar) assert.ok(!CJK.test(page.el(id).textContent), `${id} back in English`);
+  console.log("language tests passed");
+}
+
+async function runSearchAndMenuTests() {
+  let me = {ok: true, signed_in: false, has_car: false};
+  let state = {ok: false, error: "not_signed_in"};
+  const page = makeUiPage({routes: {
+    "api/state": () => state,
+    "api/me": () => me,
+    "api/link/start": () => ({ok: true, lid: "lid123", code: "WXYZ", ttl: 1800}),
+    "api/search/lyrics": () => ({ok: true, found: true, source: "lrclib", lines: [[0, "line one"], [2, "line two"], [4, "line three"]]}),
+  }});
+  const {run, el} = page;
+
+  // No Tesla linked: step 2 QR, and the link is renewed after 4 minutes (PIN-free use lasts 5).
+  await page.context.poll(); await settle();
+  assert.equal(el("signin").style.display, "flex");
+  assert.match(el("signin").innerHTML, /WXYZ/);
+  assert.match(el("signin").innerHTML, /Step 2 of 2: Connect your Tesla/);
+  const left = run("linkUntil") - Date.now();
+  assert.ok(left <= 4 * 60 * 1000 && left > 3.9 * 60 * 1000, `link renewed after 4 minutes, not ${left} ms`);
+
+  // Menu without a Tesla: "Not signed in to Tesla" and "Connect Tesla"; no Switch car / Sign out.
+  await run("refreshMe()");
+  assert.equal(el("connect").style.display, "", "Connect Tesla shown when no Tesla is linked");
+  assert.equal(el("acctrow").style.display, "none");
+  assert.equal(el("acctcar").textContent, "Not signed in to Tesla");
+
+  // A picked search result closes the overlay and plays on the main screen, in place of the QR.
+  el("srchovl").hidden = false;
+  await page.context.searchPick({title: "Song", artist: "Band", id: "lrclib:1", duration: 200});
+  assert.equal(el("srchovl").hidden, true, "overlay hidden after a pick");
+  assert.deepEqual(el("scroll").children.map((c) => c.children[0].textContent), ["line one", "line two", "line three"]);
+  assert.equal(el("signin").style.display, "none", "the lyric replaces the step 2 QR");
+  assert.equal(el("hint").style.display, "none");
+  assert.equal(el("sctl").hidden, false, "Play/Pause, restart and back-to-list are reachable");
+  assert.equal(el("stitle").textContent, "Song · Band");
+  assert.equal(el("splay").textContent, "Play");
+
+  // Local timer: Play, run 2.5 s -> line two; restart -> line one. Tesla polling does not touch it.
+  el("splay").onclick();
+  assert.equal(el("splay").textContent, "Pause");
+  page.advance(2500); run("tick()");
+  assert.equal(run("curIdx"), 1);
+  assert.equal(el("stime").textContent, "0:02");
+  state = {ok: true, online: true, playing: true, title: "Car song", artist: "X", duration: 100, elapsed: 50, ts: 999};
+  const before = page.calls.filter((c) => c === "api/state").length;
+  await page.context.runPoll();
+  assert.equal(page.calls.filter((c) => c === "api/state").length, before, "no Tesla reads while a searched lyric plays");
+  assert.equal(run("lyrics[0][1]"), "line one");
+  assert.equal(run("nextDelay()"), null);
+  el("srestart").onclick(); run("tick()");
+  assert.equal(run("curIdx"), 0, "restart goes back to the first line");
+  el("slist").onclick();
+  assert.equal(el("srchovl").hidden, false, "back to the result list");
+  run("closeSearchOverlay()");
+
+  // Connect Tesla from the menu stops the searched lyric and brings back the step 2 QR.
+  run('document.getElementById("menupanel").onclick({target:{closest:()=>document.getElementById("connect")}})');
+  await settle();
+  assert.equal(run("srch"), null);
+  assert.equal(el("sctl").hidden, true);
+  assert.equal(el("signin").style.display, "flex");
+  assert.match(el("signin").innerHTML, /WXYZ/);
+
+  // Language change redraws the step 2 texts with the same code (no new link).
+  el("signin").querySelector = () => ({});
+  const starts = page.calls.filter((c) => c === "api/link/start").length;
+  run('setLang("zh")');
+  assert.match(el("signin").innerHTML, /第 2 步（共 2 步）：连接 Tesla/);
+  assert.ok(!/Connect your Tesla/.test(el("signin").innerHTML));
+  assert.equal(page.calls.filter((c) => c === "api/link/start").length, starts);
+  run('setLang("en")');
+
+  // Tesla linked: the account block (status, Switch car, Sign out), no Connect Tesla.
+  me = {ok: true, signed_in: true, has_car: true, car: "Model 3", tail: "1234"};
+  await run("refreshMe()");
+  assert.equal(el("connect").style.display, "none");
+  assert.equal(el("acctrow").style.display, "");
+  assert.equal(el("acctcar").textContent, "Connected: Model 3  …1234");
+
+  // Close on a linked screen hands back to the car.
+  await page.context.searchPick({title: "Song", artist: "Band", id: "lrclib:1", duration: 200});
+  state = {ok: true, online: true, playing: true, title: "Car song", artist: "X", duration: 100, elapsed: 50, ts: 1000};
+  run("onNewSong=()=>{}");
+  el("sclose").onclick(); await settle();
+  assert.equal(run("srch"), null);
+  assert.equal(run("curKey"), "Car song|X", "polling resumes after closing the searched lyric");
+  console.log("search and menu tests passed");
+}
+
+runBrowserIntegration().then(runModeCallCounts).then(runLanguageTests).then(runSearchAndMenuTests).then(() => {
   console.log("lyrics sync buffering tests passed");
 }).catch((error) => {
   console.error(error);

@@ -15,133 +15,237 @@ input#code{text-align:center;letter-spacing:.35em;text-transform:uppercase;font-
 textarea{height:84px;font-size:14px;font-family:monospace}
 button{font-weight:700}
 button.car{text-align:left;font-weight:600}
+#fbt{white-space:pre-line}
+#fb label{display:block;margin-top:8px}
+#codeshow{font-size:44px;font-weight:700;letter-spacing:.3em;text-align:center;padding-left:.3em;margin-top:10px}
+.yn{display:flex;flex-direction:column;gap:0}
 #msg{margin-top:16px;min-height:1.6em;font-weight:600}
 #done{margin-top:24px;font-size:20px;font-weight:700}
+#lang{display:flex;justify-content:flex-end;gap:4px;font-size:14px}
+#lang button{width:auto;margin:0;padding:4px 10px;font-size:14px;font-weight:600;border-radius:8px;border:1px solid transparent;background:none;color:inherit;cursor:pointer}
+#lang button[aria-pressed="true"]{border-color:currentColor}
 [hidden]{display:none!important}
 </style></head>
 <body>
-<h2 id="h"></h2>
-<p class="dim" id="intro"></p>
+<div id="lang" role="group" aria-label="Language"><button type="button" data-lang="en" lang="en">English</button><button type="button" data-lang="zh" lang="zh-CN">中文</button></div>
+<h2 id="h" data-i18n="h"></h2>
+<p class="dim" id="intro" data-i18n="intro"></p>
 
 <div id="s1" class="step">
-  <div><b class="n">1</b><span id="t1"></span></div>
-  <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" inputmode="text">
+  <div><b class="n">1</b><span id="t1" data-i18n="t1"></span></div>
+  <div id="codeshow"></div>
+  <div class="yn" id="yn"><button id="yes" data-i18n="yes"></button><button id="no" data-i18n="no"></button></div>
+  <div id="typebox" hidden>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="4" placeholder="ABCD" data-i18n-aria="codeph">
+    <button id="codego" data-i18n="next"></button>
+  </div>
 </div>
-<div id="s2" class="step">
-  <div><b class="n">2</b><span id="t2"></span></div>
-  <button id="go" disabled></button>
+<!-- Sign in with Tesla (Fleet API / OAuth redirect). Shown only when the server runs in Fleet mode;
+     reserved for a later round, the token path below is the supported path today. -->
+<div id="s2" class="step" hidden>
+  <div><b class="n">2</b><span id="t2" data-i18n="t2"></span></div>
+  <button id="go" disabled data-i18n="go"></button>
   <a id="link" hidden rel="noopener noreferrer" target="_blank"></a>
 </div>
 <div id="s3" class="step" hidden>
-  <div><b class="n">3</b><span id="t3"></span></div>
-  <button id="paste"></button>
+  <div><b class="n">3</b><span id="t3" data-i18n="t3"></span></div>
+  <button id="paste" data-i18n="paste"></button>
   <textarea id="url" autocomplete="off" autocapitalize="off" spellcheck="false" hidden></textarea>
 </div>
-<details id="fb" class="step">
+<details id="fb" class="step" hidden>
   <summary id="fbh"></summary>
   <div id="fbt" class="dim"></div>
-  <label><input type="radio" name="kind" value="access" checked style="width:auto"> <span id="ka"></span></label>
-  <label><input type="radio" name="kind" value="refresh" style="width:auto"> <span id="kr"></span></label>
-  <textarea id="tok" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-  <button id="tokgo"></button>
+  <label><input type="radio" name="kind" value="access" style="width:auto"> <span id="ka" data-i18n="ka"></span></label>
+  <label><input type="radio" name="kind" value="refresh" checked style="width:auto"> <span id="kr" data-i18n="kr"></span></label>
+  <textarea id="tok" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n-ph="tokph"></textarea>
+  <button id="tokgo" data-i18n="tokgo"></button>
 </details>
 <div id="s4" class="step" hidden>
-  <div id="t4"></div>
+  <div id="t4" data-i18n="t4"></div>
   <div id="cars"></div>
 </div>
 <div id="msg"></div>
 <div id="done" hidden></div>
-<p class="dim" id="fine"></p>
+<p class="dim" id="fine" data-i18n="fine"></p>
 
 <script>
 const $=id=>document.getElementById(id);
-const zh=/^zh/i.test(navigator.language||"");
-const T={
-  h:["Connect your Tesla","连接你的 Tesla"],
-  intro:["This links your Tesla account to the car screen that showed you a QR code. Nobody else's screen is affected.","把你的 Tesla 账号连接到显示二维码的那块车机屏幕，不影响别人的屏幕。"],
-  t1:["Type the 4 characters shown on the car screen, under the QR code.","输入车机屏幕二维码下方显示的 4 个字符。"],
-  t2:["Sign in on Tesla's own page.","在 Tesla 官方页面登录。"],
-  go:["Sign in with Tesla","用 Tesla 账号登录"],
-  t3:["Tesla then shows “Page Not Found”. That is normal. Copy the address at the top of that page, come back here and tap the button.","登录后 Tesla 会显示“Page Not Found”，这是正常的。复制该页面顶部的网址，回到这里点下面的按钮。"],
-  paste:["Paste the address","粘贴网址"],
-  manual:["Paste the address here","在这里粘贴网址"],
-  fbh:["Tesla sign-in not working? Paste a token instead","Tesla 登录不成功？改为粘贴令牌"],
-  fbt:["Still type the 4 characters above first. The car is picked automatically.","仍需先输入上面的 4 个字符。车辆会自动选择。"],
-  ka:["Access token (lasts about 8 hours)","Access token（约 8 小时有效）"],
-  kr:["Refresh token (renews itself)","Refresh token（可自动续期）"],
-  tokgo:["Connect with this token","用此令牌连接"],
-  t4:["Which car is this screen in?","这块屏幕在哪辆车里？"],
-  done:["Done. Your car screen is connected, you can close this page.","完成。车机屏幕已连接，可以关闭此页面。"],
-  busy:["Working…","处理中…"],
-  none:["Scan the QR code on your car screen first.","请先扫描车机屏幕上的二维码。"],
-  fine:["Your Tesla password is typed only on Tesla's page, never here.","Tesla 密码只在 Tesla 的页面输入，不会经过这里。"],
+const I18N={
+  en:{
+    title:"Connect your Tesla",
+    h:"Step 2 of 2: Connect your Tesla",
+    intro:"Add your Tesla token to connect your Tesla to the car screen you scanned. Other screens are not affected.",
+    t1:"Is this the same code shown on the car screen, below the QR code?",
+    yes:"Yes, it matches", no:"No",
+    codeph:"4-character code", next:"Continue",
+    typeit:"Enter the 4-character code shown on the car screen.",
+    t2:"Sign in on Tesla's website.", go:"Sign in with Tesla",
+    t3:"Tesla then shows “Page Not Found”. This is expected. Copy the address of that page, return here and select the button below.",
+    paste:"Paste the address", manual:"Paste the address here",
+    fbh_fleet:"Unable to sign in with Tesla? Use a token instead",
+    fbh:"Connect with a Tesla token",
+    fbt:"1. Install “Auth app for Tesla” from the App Store (iPhone, iOS 26 or later).\n2. Open the app and sign in with your Tesla account.\n3. Copy the refresh token.\n4. Paste the token below and select Connect.\nThe car is selected automatically.",
+    ka:"Access token (valid for about 8 hours)", kr:"Refresh token (renews automatically)",
+    tokph:"Paste the token here", tokgo:"Connect",
+    t4:"Select the car this screen is in.",
+    done:"Connected. The car screen is now signed in. You may close this page.",
+    busy:"Processing…",
+    stopped:"Cancelled. Nothing was connected. Enter the code shown on the car screen, or scan the QR code again.",
+    none:"Scan the QR code on the car screen first.",
+    fine:"Your Tesla password is entered only on Tesla's own pages, never on this page.",
+    e_wrong_code:"Incorrect code. Check the car screen and try again.",
+    e_login_expired:"This request has expired. Scan the QR code on the car screen again.",
+    e_login_required:"This link has expired or has already been used. Scan the QR code on the car screen again.",
+    e_too_many_attempts:"Too many attempts. Please try again later.",
+    e_invalid_input:"This is not the address Tesla displayed. Copy the full address of the “Page Not Found” page.",
+    e_login_failed:"Tesla declined the sign-in (already used or expired). Select Sign in with Tesla again.",
+    e_server_full:"The server cannot add another account.",
+    e_no_vehicle:"No vehicle was found on this Tesla account.",
+    e_not_allowed:"This server does not permit the vehicle on this account.",
+    e_invalid_token:"Tesla did not accept this token.",
+    e_token_store_unwritable:"The server cannot save tokens at the moment.",
+    e_call_cap:"The Tesla request limit has been reached. Please try again later.",
+    e_month_cap:"The monthly Tesla request limit has been reached.",
+    e_upstream_unavailable:"Tesla did not respond. Please try again.",
+    e_http:"Request failed (HTTP {s}).",
+  },
+  zh:{
+    title:"连接 Tesla",
+    h:"第 2 步（共 2 步）：连接 Tesla",
+    intro:"添加 Tesla 令牌，将 Tesla 连接到您扫描的车机屏幕。其他屏幕不受影响。",
+    t1:"此代码是否与车机屏幕二维码下方显示的代码一致？",
+    yes:"是，一致", no:"不是",
+    codeph:"4 位代码", next:"继续",
+    typeit:"请输入车机屏幕上显示的 4 位代码。",
+    t2:"在 Tesla 官方网站登录。", go:"使用 Tesla 账号登录",
+    t3:"登录后 Tesla 会显示“Page Not Found”，这属于正常情况。请复制该页面的网址，返回此处并点击下方按钮。",
+    paste:"粘贴网址", manual:"在此粘贴网址",
+    fbh_fleet:"无法使用 Tesla 账号登录？改用令牌",
+    fbh:"使用 Tesla 令牌连接",
+    fbt:"1. 在 App Store 安装 “Auth app for Tesla”（iPhone，需 iOS 26 或更高版本）。\n2. 打开应用并使用 Tesla 账号登录。\n3. 复制 Refresh token（刷新令牌）。\n4. 将令牌粘贴到下方并点击“连接”。\n系统将自动选择车辆。",
+    ka:"Access token（访问令牌，有效期约 8 小时）", kr:"Refresh token（刷新令牌，自动续期）",
+    tokph:"在此粘贴令牌", tokgo:"连接",
+    t4:"请选择此屏幕所在的车辆。",
+    done:"连接成功，车机屏幕已登录。您可以关闭此页面。",
+    busy:"处理中…",
+    stopped:"已取消，未连接任何内容。请输入车机屏幕上显示的代码，或重新扫描二维码。",
+    none:"请先扫描车机屏幕上的二维码。",
+    fine:"Tesla 密码仅在 Tesla 官方页面输入，不会在此页面输入。",
+    e_wrong_code:"代码错误，请核对车机屏幕后重试。",
+    e_login_expired:"此请求已过期，请重新扫描车机屏幕上的二维码。",
+    e_login_required:"此链接已过期或已被使用，请重新扫描车机屏幕上的二维码。",
+    e_too_many_attempts:"尝试次数过多，请稍后再试。",
+    e_invalid_input:"这不是 Tesla 显示的网址，请复制“Page Not Found”页面的完整网址。",
+    e_login_failed:"Tesla 拒绝了此次登录（已使用或已过期），请再次点击“使用 Tesla 账号登录”。",
+    e_server_full:"服务器无法再添加账号。",
+    e_no_vehicle:"此 Tesla 账号下没有车辆。",
+    e_not_allowed:"此服务器不允许使用该账号下的车辆。",
+    e_invalid_token:"Tesla 未接受此令牌。",
+    e_token_store_unwritable:"服务器暂时无法保存令牌。",
+    e_call_cap:"已达到 Tesla 请求上限，请稍后再试。",
+    e_month_cap:"已达到本月 Tesla 请求上限。",
+    e_upstream_unavailable:"Tesla 未响应，请重试。",
+    e_http:"请求失败（HTTP {s}）。",
+  },
 };
-const L=k=>T[k][zh?1:0];
-const ERR={
-  wrong_code:["That code is wrong. Look at the car screen and try again.","代码不对，请看车机屏幕后重试。"],
-  login_expired:["This sign-in timed out. Scan the QR code on the car screen again.","登录已超时，请重新扫描车机屏幕上的二维码。"],
-  too_many_attempts:["Too many tries. Wait a while and try again.","尝试太多次，请稍后再试。"],
-  invalid_input:["That is not the address Tesla ended on. Copy the whole address from the Page Not Found page.","这不是 Tesla 登录后的网址，请复制“Page Not Found”页面的完整网址。"],
-  login_failed:["Tesla refused the sign-in (used or expired). Tap Sign in with Tesla again.","Tesla 拒绝了登录（已用过或过期），请再点一次登录。"],
-  server_full:["This server has no room for another account.","服务器已满，无法添加新账号。"],
-  no_vehicle:["There is no car on this Tesla account.","此账号下没有车辆。"],
-  not_allowed:["This server does not allow the car on this account.","此服务器不允许使用该账号下的车辆。"],
-  invalid_token:["Tesla did not accept that token.","Tesla 不接受这个令牌。"],
-  token_store_unwritable:["The server cannot save tokens right now.","服务器暂时无法保存令牌。"],
-  call_cap:["Tesla call limit reached for now. Try again later.","Tesla 调用已到上限，稍后再试。"],
-  month_cap:["Tesla call limit for this month is reached.","本月 Tesla 调用已到上限。"],
-  upstream_unavailable:["Tesla did not answer. Try again.","Tesla 没有响应，请重试。"],
-};
-const E=(d,r)=>{const e=ERR[d&&d.error]; return e?e[zh?1:0]:("HTTP "+r.status);};
-document.documentElement.lang=zh?"zh-CN":"en";
-document.title=L("h");
-for(const [id,k] of [["h","h"],["intro","intro"],["t1","t1"],["t2","t2"],["go","go"],["t3","t3"],["paste","paste"],["t4","t4"],["fine","fine"],["fbh","fbh"],["fbt","fbt"],["ka","ka"],["kr","kr"],["tokgo","tokgo"]]) $(id).textContent=L(k);
+function pickLang(){ let v=null; try{ v=localStorage.getItem("tesla-hub:lang"); }catch(e){} return v==="en"||v==="zh" ? v : (/^zh/i.test(navigator.language||"") ? "zh" : "en"); }
+let lang=pickLang();
+const t=(k,vars)=>String(I18N[lang][k]??I18N.en[k]??k).replace(/\{(\w+)\}/g,(m,n)=>vars&&n in vars?vars[n]:m);
+const E=(d,r)=>{ const k="e_"+(d&&d.error); return I18N.en[k] ? t(k) : t("e_http",{s:r.status}); };
+// Owner-API mode: Tesla ends its sign-in on tesla://auth/callback, which a phone browser cannot show,
+// so the token is the main path. Fleet mode (OAuth redirect) keeps the "Sign in with Tesla" step.
+const FLEET=/*FLEET*/false;
+let msgKey=null, msgText="";
+function msg(k){ msgKey=k&&I18N.en[k]?k:null; msgText=msgKey?"":(k||""); $("msg").textContent=msgKey?t(msgKey):msgText; }
+function msgErr(d,r){ const k="e_"+(d&&d.error); if(I18N.en[k]) msg(k); else msg(t("e_http",{s:r.status})); }
+let doneName=null;
+function applyLang(){
+  document.documentElement.lang=lang==="zh"?"zh-CN":"en"; document.title=t("title");
+  for(const el of document.querySelectorAll("[data-i18n]")) el.textContent=t(el.dataset.i18n);
+  for(const el of document.querySelectorAll("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
+  for(const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
+  $("fbh").textContent=t(FLEET?"fbh_fleet":"fbh"); $("fbt").textContent=t("fbt");
+  if(!$("url").hidden) $("url").placeholder=t("manual");
+  if(msgKey) $("msg").textContent=t(msgKey);
+  if(!$("done").hidden) $("done").textContent=t("done")+(doneName?"  ("+doneName+")":"");
+  for(const b of document.querySelectorAll("#lang button")) b.setAttribute("aria-pressed",String(b.dataset.lang===lang));
+}
+for(const b of document.querySelectorAll("#lang button")) b.onclick=()=>{ lang=b.dataset.lang; try{ localStorage.setItem("tesla-hub:lang",lang); }catch(e){} applyLang(); };
+applyLang();
+
 async function post(url,body){
   const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   return [r,await r.json().catch(()=>({}))];
 }
-const msg=t=>{ $("msg").textContent=t||""; };
 const lid=new URLSearchParams(location.search).get("c");
 let sid=null; try{ sid=sessionStorage.getItem("tesla-hub:sid"); }catch(e){}
 function setSid(v){ sid=v; try{ v?sessionStorage.setItem("tesla-hub:sid",v):sessionStorage.removeItem("tesla-hub:sid"); }catch(e){} }
+if(lid) setSid(null);           // a fresh scan starts a fresh sign-in
 function finished(name){
-  setSid(null); for(const id of ["s1","s2","s3","s4","fb"]) $(id).hidden=true; $("intro").hidden=true; msg("");
-  $("done").hidden=false; $("done").textContent=L("done")+(name?"  ("+name+")":"");
+  setSid(null); for(const id of ["s1","s2","s3","s4","fb","intro"]) $(id).hidden=true; msg("");
+  doneName=name||null; $("done").hidden=false; $("done").textContent=t("done")+(name?"  ("+name+")":"");
 }
+// Confirm (code check, sign-in id) right after Yes / Continue, so the car renewing its QR while the owner
+// copies the token does not end this sign-in.
+async function showConnect(){ msg("busy"); if(!(await ensureSid())) return; msg(""); $("s1").hidden=true; $("fb").hidden=false; $("fb").open=!FLEET; if(FLEET){ $("s2").hidden=false; $("go").disabled=false; } }
 
 async function carStep(){
-  $("s1").hidden=true; $("s2").hidden=true; $("s3").hidden=true; $("fb").hidden=true; msg(L("busy"));
+  for(const id of ["s1","s2","s3","fb"]) $(id).hidden=true; msg("busy");
   const [r,d]=await post("api/phone/cars",{sid});
-  if(!d.ok){ msg(E(d,r)); if(d.error==="login_expired") setSid(null); return; }
+  if(!d.ok){ msgErr(d,r); if(d.error==="login_expired") setSid(null); return; }
   if(d.chosen) return finished(d.chosen);
   msg(""); $("s4").hidden=false; const box=$("cars"); box.textContent="";
   for(const c of d.cars){
     const b=document.createElement("button"); b.className="car"; b.textContent=c.name+"   ·  …"+c.tail;
     b.onclick=async()=>{ const [r2,d2]=await post("api/phone/car",{sid,id:c.id});
-      if(d2.ok) finished(d2.chosen); else msg(E(d2,r2)); };
+      if(d2.ok) finished(d2.chosen); else msgErr(d2,r2); };
     box.appendChild(b);
   }
 }
+// The phone gets its sign-in id once, with the code; a retry (wrong token, wrong address) reuses it,
+// because a step-2 link opened without a step-1 login can be confirmed only once.
+async function ensureSid(){
+  if(sid) return true;
+  const [r,d]=await post("api/phone/confirm",{lid,code:$("code").value.trim().toUpperCase()});
+  if(!d.ok){
+    msgErr(d,r);
+    if(d.error==="wrong_code"){ $("fb").hidden=true; $("s2").hidden=true; $("s1").hidden=false; $("yn").hidden=true; $("codeshow").textContent=""; $("typebox").hidden=false; $("code").value=""; $("code").focus(); }
+    return false;
+  }
+  setSid(d.sid); confirmed=d; return true;
+}
+let confirmed=null;
 async function finish(text){
-  msg(L("busy"));
+  msg("busy");
   const [r,d]=await post("api/phone/finish",{sid,url:text});
-  if(!d.ok){ msg(E(d,r)); if(d.error==="login_expired"){ setSid(null); $("s3").hidden=true; } return; }
+  if(!d.ok){ msgErr(d,r); if(d.error==="login_expired"){ setSid(null); $("s3").hidden=true; } return; }
   $("url").value=""; await carStep();
 }
 
-if(!lid && !sid){ for(const id of ["s1","s2","fb"]) $(id).hidden=true; $("intro").hidden=true; msg(L("none")); }
-$("code").oninput=()=>{ $("go").disabled=$("code").value.trim().length!==4; };
+if(!lid && !sid){ for(const id of ["s1","s2","fb","intro"]) $(id).hidden=true; msg("none"); }
+// Step 2: the phone shows the code the car shows; "Yes" confirms they match, "No" lets the owner type it.
+// No password here: step 1 on this phone, or the car's own step-1 login behind this short-lived link, covers it.
+async function showMatch(){
+  $("s1").hidden=true; msg("busy");
+  const [r,d]=await post("api/phone/peek",{lid});
+  if(!d.ok){ $("intro").hidden=true; return msgErr(d,r); }
+  msg(""); $("code").value=d.code; $("codeshow").textContent=d.code; $("s1").hidden=false;
+}
+$("yes").onclick=()=>{ showConnect(); };
+$("no").onclick=()=>{ $("yn").hidden=true; $("codeshow").textContent=""; $("code").value=""; $("typebox").hidden=false; msg("typeit"); $("code").focus(); };
+$("codego").onclick=()=>{ const v=$("code").value.trim().toUpperCase(); if(!/^[A-Z2-9]{4}$/.test(v)){ msg("typeit"); return; } $("code").value=v; showConnect(); };
+if(lid) showMatch();
 $("go").onclick=async()=>{
-  const btn=$("go"); btn.disabled=true; msg(L("busy"));
+  const btn=$("go"); btn.disabled=true; msg("busy");
   // Open the Tesla tab now, inside the tap, so the browser does not block it; it is pointed at Tesla below.
   const tab=window.open("about:blank","_blank");
   try{
-    const [r,d]=await post("api/phone/confirm",{lid,code:$("code").value});
-    if(!d.ok){ if(tab) tab.close(); msg(E(d,r)); btn.disabled=false; return; }
-    setSid(d.sid); msg("");
+    if(!(await ensureSid())){ if(tab) tab.close(); btn.disabled=false; return; }
+    const d=confirmed; msg("");
+    if(!d){ if(tab) tab.close(); btn.disabled=false; return; }
     if(d.mode==="redirect"){ if(tab) tab.close(); location.href=d.url; return; }
     if(tab){ tab.opener=null; tab.location.href=d.url; }
-    else { const a=$("link"); a.href=d.url; a.textContent=L("go"); a.hidden=false; }
+    else { const a=$("link"); a.href=d.url; a.textContent=t("go"); a.hidden=false; }
     $("s3").hidden=false; $("paste").focus();
     btn.disabled=false;
   }catch(e){ if(tab) tab.close(); msg(String(e)); btn.disabled=false; }
@@ -150,22 +254,20 @@ $("go").onclick=async()=>{
 // the clipboard, a box appears and pasting into it finishes too.
 $("paste").onclick=async()=>{
   try{ const text=await navigator.clipboard.readText(); if(/code=|^[A-Za-z0-9._~-]{10,}$/.test((text||"").trim())) return finish(text); }catch(e){}
-  $("url").hidden=false; $("url").placeholder=L("manual"); $("url").focus();
+  $("url").hidden=false; $("url").placeholder=t("manual"); $("url").focus();
 };
 $("url").oninput=()=>{ if(/code=/.test($("url").value)) finish($("url").value); };
 $("tokgo").onclick=async()=>{
-  const btn=$("tokgo"); btn.disabled=true; msg(L("busy"));
+  const btn=$("tokgo"); btn.disabled=true; msg("busy");
   try{
     // the code from the screen is still needed: it gives this phone a sign-in id for that screen only
-    const [r0,d0]=await post("api/phone/confirm",{lid,code:$("code").value});
-    if(!d0.ok){ msg(E(d0,r0)); return; }
-    setSid(d0.sid);
+    if(!(await ensureSid())) return;
     const kind=document.querySelector('input[name="kind"]:checked').value;
     const [r,d]=await post("api/phone/token",{sid,kind,token:$("tok").value});
-    if(!d.ok){ msg(E(d,r)); return; }
+    if(!d.ok){ msgErr(d,r); if(d.error==="login_expired") setSid(null); return; }
     $("tok").value=""; await carStep();
   }catch(e){ msg(String(e)); }
   finally{ btn.disabled=false; }
 };
-if(sid && !lid){ $("s1").hidden=true; $("s2").hidden=true; $("fb").hidden=true; carStep(); }   // back from Tesla's redirect (Fleet mode)
+if(sid && !lid){ for(const id of ["s1","s2","fb"]) $(id).hidden=true; carStep(); }   // back from Tesla's redirect (Fleet mode)
 </script></body></html>
