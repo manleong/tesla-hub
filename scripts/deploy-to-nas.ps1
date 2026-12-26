@@ -4,41 +4,51 @@
 
 .DESCRIPTION
   Copies ONLY tracked files, exactly as committed (LF line endings), from these paths:
-    docker-compose.yml, .env.example, services/lyrics/**, deploy/**
-  It never writes, renames or deletes .env, config\, tesla-private\ or data\, and never deletes
-  anything: files on the NAS that are not in the repo are listed as "extra" and left alone.
+    docker-compose.yml, .env.example, config/allowed-cars.example.txt, services/lyrics/**, deploy/**
+    and services/bili/** only with -IncludeBili.
+  It never writes, renames or deletes .env, config\allowed-cars.txt (or anything else in config\
+  except the example file), tesla-private\ or data\, and never deletes anything: files on the NAS
+  that are not in the repo are listed as "extra" and left alone.
   Uncommitted edits are not deployed (it copies -Ref, default HEAD) and are reported.
 
+  The target folder must already exist. Give it with -Target, or set it once in your PowerShell
+  profile:  $env:TESLA_HUB_NAS_PATH = '<drive>:\<project folder>'
+
   Safety checks before -Apply:
-  - the NAS .env must define LYRICS_DATA_DIR when the NAS compose file still mounts an absolute
-    data path (otherwise the new compose would start with an empty ./data/lyrics);
-  - only key NAMES of the NAS .env are read, never values.
+  - when the NAS compose file still mounts an absolute data path, the NAS .env must set
+    LYRICS_DATA_DIR to an absolute /volume... path (an empty value or a relative one would start
+    the new compose with an empty ./data/lyrics: every screen signed out);
+  - from the NAS .env only key names and the LYRICS_DATA_DIR value are read; nothing is printed.
 
 .EXAMPLE
-  pwsh scripts/deploy-to-nas.ps1                 # dry run: what would change
-  pwsh scripts/deploy-to-nas.ps1 -Apply          # copy
-  pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\share\tesla-hub' -Ref v1.0.0
+  pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\docker\tesla-hub'          # dry run: what would change
+  pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\docker\tesla-hub' -Apply   # copy
+  pwsh scripts/deploy-to-nas.ps1 -Apply      # with $env:TESLA_HUB_NAS_PATH set
 #>
 [CmdletBinding()]
 param(
-    [string]$Target = 'Y:\Docker Project\tesla-hub',
+    [string]$Target = $env:TESLA_HUB_NAS_PATH,
     [string]$Ref = 'HEAD',
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$IncludeBili
 )
 $ErrorActionPreference = 'Stop'
 $repo = (git rev-parse --show-toplevel 2>$null)
 if (-not $repo) { throw 'Run this inside the tesla-hub git repository.' }
 $repo = (Resolve-Path $repo).Path
 Set-Location $repo
-if (-not (Test-Path $Target -PathType Container)) { throw "Target folder not found: $Target (is the NAS share mapped?)" }
+if ([string]::IsNullOrWhiteSpace($Target)) { throw 'No target folder. Pass -Target <NAS project folder> or set $env:TESLA_HUB_NAS_PATH (for example in your PowerShell profile).' }
+if (-not (Test-Path $Target -PathType Container)) { throw "Target folder not found: $Target (create it first, e.g. in File Station, and check the NAS share is mapped)" }
 $Target = (Resolve-Path $Target).Path
 if ($Target.TrimEnd('\') -ieq $repo.TrimEnd('\')) { throw 'Target is the repository itself.' }
 $sha = (git rev-parse --short "$Ref^{commit}").Trim()
 if ($LASTEXITCODE -ne 0) { throw "Unknown ref: $Ref" }
 
-$include = '^(docker-compose\.yml|\.env\.example|services/lyrics/.+|deploy/.+)$'
+$include = '^(docker-compose\.yml|\.env\.example|config/allowed-cars\.example\.txt|services/lyrics/.+|deploy/.+)$'
+if ($IncludeBili) { $include = $include -replace '\|deploy/', '|services/bili/.+|deploy/' }
 function Test-Protected([string]$p) {
     $p = $p -replace '\\', '/'
+    if ($p -eq 'config/allowed-cars.example.txt') { return $false }   # the one example file deployed into config/
     return ($p -eq '.env') -or ($p -match '^\.env\.(?!example$)') -or ($p -match '^(config|tesla-private|data)(/|$)')
 }
 
@@ -71,7 +81,8 @@ try {
         [pscustomobject]@{ State = $state; Path = $f; Src = $s; Dst = $d }
     }
     $known = @{}; foreach ($f in $files) { $known[$f] = $true }
-    $extra = foreach ($dir in 'services\lyrics', 'deploy') {
+    $extraDirs = @('services\lyrics', 'deploy') + @(if ($IncludeBili) { 'services\bili' })
+    $extra = foreach ($dir in $extraDirs) {
         $root = Join-Path $Target $dir
         if (Test-Path $root) {
             Get-ChildItem $root -Recurse -File | ForEach-Object {
@@ -83,19 +94,32 @@ try {
 
     # Safety: data path
     $envKeys = @()
+    $dataDir = $null   # value of LYRICS_DATA_DIR (last one wins, like compose); never printed
     $envPath = Join-Path $Target '.env'
-    if (Test-Path $envPath) { $envKeys = @(Get-Content $envPath | ForEach-Object { if ($_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') { $Matches[1] } }) }
+    if (Test-Path $envPath) {
+        foreach ($line in Get-Content $envPath) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$') {
+                $envKeys += $Matches[1]
+                if ($Matches[1] -eq 'LYRICS_DATA_DIR') { $dataDir = $Matches[2].Trim().Trim('"', "'").Trim() }
+            }
+        }
+    }
+    $dataDirOk = $dataDir -match '^/volume[0-9]+/\S'
     $oldCompose = Join-Path $Target 'docker-compose.yml'
     $absData = (Test-Path $oldCompose) -and (Select-String -Path $oldCompose -Pattern '^\s*-\s*/[^:]+:/data\b' -Quiet)
     $blockers = @()
-    if ($absData -and ($envKeys -notcontains 'LYRICS_DATA_DIR')) {
+    if ($absData -and ($null -eq $dataDir)) {
         $blockers += 'The NAS compose mounts an absolute data path but the NAS .env has no LYRICS_DATA_DIR. Add LYRICS_DATA_DIR=<that path> to .env first (docs/MIGRATE-NAS-LAYOUT.md step 2).'
+    }
+    elseif ($absData -and -not $dataDirOk) {
+        $blockers += 'The NAS compose mounts an absolute data path but LYRICS_DATA_DIR in the NAS .env is empty or not an absolute /volume... path. Set it to exactly the path left of ":/data" in the old docker-compose.yml.'
     }
     $warnings = @()
     foreach ($k in 'LYRICS_HOSTS', 'TOKEN_PAGE_PIN') {
         if ((Test-Path $envPath) -and ($envKeys -notcontains $k)) { $warnings += "NAS .env has no $k (see .env.example)." }
     }
-    if (-not (Test-Path $envPath)) { $warnings += 'No .env in the target folder: copy .env.example to .env and fill it in before building.' }
+    if (-not $absData -and -not $dataDirOk -and (Test-Path $envPath)) { $warnings += 'LYRICS_DATA_DIR in the NAS .env is missing, empty or relative: the data (Tesla tokens) stays in ./data/lyrics inside the project folder. Prefer an absolute /volume... path outside the SMB share (docs/SETUP-NAS.md).' }
+    if (-not (Test-Path $envPath)) { $warnings +='No .env in the target folder: copy .env.example to .env and fill it in before building.' }
     if (Test-Path (Join-Path $Target 'lyrics')) { $warnings += 'Old layout folder lyrics\ is still there. It is not used by the new compose; remove it after the migration (docs/MIGRATE-NAS-LAYOUT.md).' }
 
     Write-Host ''
@@ -103,7 +127,7 @@ try {
     foreach ($e in $extra) { Write-Host ("  {0,-8} {1}  (not in the repo; left as is)" -f 'extra', $e) -ForegroundColor DarkGray }
     $c = $rows | Group-Object State -AsHashTable -AsString
     Write-Host ''
-    Write-Host ("Summary: {0} new, {1} changed, {2} same, {3} extra (kept). Protected and never touched: .env, config\, tesla-private\, data\." -f `
+    Write-Host ("Summary: {0} new, {1} changed, {2} same, {3} extra (kept). Protected and never touched: .env, config\ (except allowed-cars.example.txt), tesla-private\, data\." -f `
         @($c['new']).Where({ $_ }).Count, @($c['changed']).Where({ $_ }).Count, @($c['same']).Where({ $_ }).Count, @($extra).Where({ $_ }).Count)
     foreach ($w in $warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
     foreach ($b in $blockers) { Write-Host "  BLOCKED: $b" -ForegroundColor Red }
