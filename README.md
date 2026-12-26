@@ -10,7 +10,8 @@ use low and capped.
 > **Fork notice.** This project is based on [lyp04/tesla-hub](https://github.com/lyp04/tesla-hub)
 > (MIT, Copyright (c) 2026 lyp04). The first seven commits of the history are lyp04's, unchanged;
 > everything after them is this project's work. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-> The upstream bilibili mirror and in-car menu are **not included** here.
+> The upstream in-car menu is not included; the upstream bilibili mirror is included unchanged as an
+> optional, switched-off service (see [Optional / future features](#optional--future-features)).
 
 > [!IMPORTANT]
 > - Do not interact with the screen while driving. Set the page up while parked.
@@ -23,8 +24,8 @@ use low and capped.
 [Features](#features) · [Architecture](#architecture) · [Requirements](#requirements) ·
 [Setup](#setup) · [Signing in a car](#signing-in-a-car) · [Configuration](#configuration) ·
 [Operations](#operations) · [Security](#security) · [Troubleshooting](#troubleshooting) ·
-[Scripts](#scripts) · [Project layout](#project-layout) · [Development](#development) ·
-[License and credits](#license-and-credits)
+[Scripts](#scripts) · [Optional / future features](#optional--future-features) · [Project layout](#project-layout) ·
+[Development](#development) · [License and credits](#license-and-credits)
 
 ## Features
 
@@ -266,6 +267,15 @@ Full table: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 Publishing (fork or standalone): [docs/PUBLISHING.md](docs/PUBLISHING.md). Releases:
 [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md).
 
+## Optional / future features
+
+Work in progress. Off by default: a plain `docker compose up` (or a Container Manager Build) does not
+start them, and nothing has to be set.
+
+| Feature | Status | Turn on |
+|---|---|---|
+| bilibili mirror (`services/bili/`, upstream, unchanged) | WIP, not set up; the car menu shows a greyed-out **Bilibili (WIP)** item | [docs/BILIBILI.md](docs/BILIBILI.md): `--profile bili`, a private host name behind a login, then `LYRICS_BILI_URL` |
+
 ## Project layout
 
 ```text
@@ -274,6 +284,7 @@ tesla-hub/
 ├── .env.example              all settings, documented
 ├── config/                   allowed-cars.example.txt; real files stay local
 ├── services/lyrics/          app.py, static/ (car, phone, search pages), tests/, Dockerfile
+├── services/bili/            optional bilibili mirror (upstream, unchanged; profile `bili`)
 ├── deploy/                   NAS scripts (root) and nginx.conf.example
 ├── scripts/                  PC tools: tests, compose check, deploy, preflight, push
 ├── docs/                     setup, Fleet API, sources, architecture, security, operations
@@ -281,7 +292,7 @@ tesla-hub/
 ├── CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md
 ```
 
-Not included: the upstream bilibili mirror and in-car menu (they remain in lyp04's history).
+Not included: the upstream in-car menu (it remains in lyp04's history).
 New features go into `services/<name>/` with their own compose block.
 
 ## Development

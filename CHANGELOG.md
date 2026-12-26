@@ -15,6 +15,12 @@ All notable changes to this project. Dates are UTC+8.
 - `TESLA_FLEET_DOMAIN` has no built-in default; host names live only in `.env`.
 
 ### Added
+- Optional bilibili mirror back in `services/bili/` (lyp04's upstream `bili/` at `fa6e667`,
+  byte-identical), as compose service `bili` under profile `bili`: not started by default.
+  See `docs/BILIBILI.md`.
+- Car menu item **Bilibili (WIP)** / **哔哩哔哩（开发中）**: greyed out and inert while
+  `LYRICS_BILI_URL` is empty (default); a normal same-tab link once it is set. The value reaches
+  the page through `/api/me` (behind the PIN gate).
 - `LYRICS_ENABLE_MUSIXMATCH` (default `true`) and `LYRICS_USER_AGENT`.
 - `scripts/deploy-to-nas.ps1`, `scripts/preflight-push.ps1`, `scripts/push-to-github.ps1`,
   `scripts/run-tests.ps1`, `scripts/check-compose.py`.
@@ -22,8 +28,8 @@ All notable changes to this project. Dates are UTC+8.
   architecture, security, troubleshooting, migration, publishing and releases.
 
 ### Removed
-- The bilibili mirror, the in-car menu and the browser test harness are no longer in this
-  repository (they remain in lyp04's upstream history).
+- The in-car menu and the browser test harness are no longer in this repository (they remain in
+  lyp04's upstream history). The bilibili mirror is back as an optional service (see Added).
 
 ## 2026-12-26 – multi-device lyrics with Tesla sign-in
 

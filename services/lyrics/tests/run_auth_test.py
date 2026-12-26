@@ -441,6 +441,24 @@ def test_refresh_is_skipped_when_the_store_cannot_be_written():
             assert app._hub["accounts"][acct]["refresh"] in fake.refresh
 
 
+def test_bili_url_from_env_reaches_the_menu_only_through_api_me():
+    # LYRICS_BILI_URL: empty (default) = greyed-out WIP item; a http(s) URL or same-site path = a link; junk is dropped.
+    assert app._bili_url("") == "" and app._bili_url(None) == ""
+    assert app._bili_url(" https://bili.car.example.com/ ") == "https://bili.car.example.com/"
+    assert app._bili_url("/bili/") == "/bili/"
+    for bad in ("javascript:alert(1)", "//evil.example", "data:text/html,x", "ftp://x", "https://a b", 'https://x"><b>'):
+        assert app._bili_url(bad) == "", bad
+    reset()
+    fake = FakeTesla().add("alice", [(vin(1), "Car 1")])
+    with Env(fake):
+        assert Client("10.0.0.9").get("/api/me").status_code == 401          # no cookie: not shown
+        d = device()
+        with mock.patch.object(app, "LYRICS_BILI_URL", ""):
+            assert d.get("/api/me").get_json()["bili_url"] == ""
+        with mock.patch.object(app, "LYRICS_BILI_URL", "/bili/"):
+            assert d.get("/api/me").get_json()["bili_url"] == "/bili/"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

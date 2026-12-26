@@ -2,7 +2,7 @@
 
 Checks: the YAML parses; every service's build context and Dockerfile exist; each COPY source in
 the Dockerfile exists in the context and is not excluded by .dockerignore; every ${VAR} the
-compose file uses is documented in .env.example; no `cpus:` key (Synology kernels refuse it).
+compose file uses is documented in .env.example (a commented-out `# VAR=` line counts); no `cpus:` key (Synology kernels refuse it).
 It does not replace `docker compose config` or a real `docker build`.
 
     python scripts/check-compose.py
@@ -25,7 +25,8 @@ services = doc.get("services") or {}
 if not services:
     errors.append("no services")
 
-env_keys = set(re.findall(r"^([A-Z_][A-Z0-9_]*)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M))
+env_keys = set(re.findall(r"^(?:# ?)?([A-Z_][A-Z0-9_]*)=",   # a commented-out line documents an optional setting
+                         (ROOT / ".env.example").read_text(encoding="utf-8"), re.M))
 used = set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)", text))
 for v in sorted(used - env_keys):
     errors.append("${%s} is used in docker-compose.yml but not documented in .env.example" % v)

@@ -6,6 +6,7 @@
 # Synology DSM: Container Manager > Project > Create, path = this folder; it uses this file as is.
 # The service listens on BIND_ADDR (127.0.0.1 by default); put an HTTPS reverse proxy in front.
 # A future service goes in services/<name>/ with its own block below (build: ./services/<name>).
+# Optional services sit behind a profile and do not start by default (bili: docs/BILIBILI.md).
 # Host-specific additions belong in docker-compose.override.yml (git-ignored).
 name: tesla-hub
 
@@ -56,6 +57,7 @@ services:
       REPORT_GITHUB_LABEL: ${REPORT_GITHUB_LABEL:-lyrics-mismatch}
       LYRICS_ENABLE_MUSIXMATCH: ${LYRICS_ENABLE_MUSIXMATCH:-true}
       LYRICS_USER_AGENT: ${LYRICS_USER_AGENT:-}
+      LYRICS_BILI_URL: ${LYRICS_BILI_URL:-}
     volumes:
       - ${LYRICS_DATA_DIR:-./data/lyrics}:/data   # Synology: an absolute path outside the share, see docs/SETUP-NAS.md
       - ./config:/config:ro        # allowed-cars.txt, see README; must be readable by uid 10001
@@ -73,3 +75,34 @@ services:
       retries: 3
       start_period: 20s
 
+
+  # Optional, work in progress: the bilibili mirror (lyp04's upstream bili/, unchanged). Not started by a
+  # plain `docker compose up` (or a Container Manager Build); only with `docker compose --profile bili up -d --build`.
+  # It has no login of its own and carries your bilibili login: read docs/BILIBILI.md before you start it.
+  bili:
+    <<: *hardening
+    build: ./services/bili
+    profiles: [bili]
+    image: tesla-hub-bili:latest
+    container_name: tesla-hub-bili
+    user: "10002:10002"
+    environment:
+      DATA_DIR: /data
+      LOG_LEVEL: ${BILI_LOG_LEVEL:-INFO}
+      MENU_URL: ${BILI_MENU_URL:-}
+      LOCAL_COOKIES: ${BILI_LOCAL_COOKIES:-_oauth2_proxy}
+      UPSTREAM_LANG: ${BILI_UPSTREAM_LANG:-zh-CN,zh;q=0.9}
+    volumes:
+      - ${BILI_DATA_DIR:-./data/bili}:/data   # bilibili login cookies (cookies.json) and last.json; uid 10002
+    tmpfs:
+      - /tmp
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${BILI_PORT:-8490}:8080"
+    mem_limit: 768m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/__bili/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

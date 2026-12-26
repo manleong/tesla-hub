@@ -80,6 +80,7 @@ class Element {
   after() {}
   setAttribute(name, value) { this.attrs = this.attrs || {}; this.attrs[name] = String(value); }
   getAttribute(name) { return (this.attrs || {})[name]; }
+  removeAttribute(name) { if (this.attrs) delete this.attrs[name]; }
   closest() { return null; }
   querySelectorAll() { return []; }
 }
@@ -632,6 +633,32 @@ async function runSearchAndMenuTests() {
   assert.equal(el("connect").style.display, "", "Connect Tesla shown when no Tesla is linked");
   assert.equal(el("acctrow").style.display, "none");
   assert.equal(el("acctcar").textContent, "Not signed in to Tesla");
+
+  // Bilibili item: LYRICS_BILI_URL empty -> greyed-out WIP item, no href, aria-disabled, hint; in both languages.
+  const bili = () => ({label: el("bililbl").textContent, hint: el("bilihint").textContent, hintHidden: el("bilihint").hidden,
+    href: el("gobili").getAttribute("href"), disabled: el("gobili").getAttribute("aria-disabled"), title: el("gobili").getAttribute("title")});
+  assert.deepEqual(bili(), {label: "Bilibili (WIP)", hint: "Future feature, not set up", hintHidden: false,
+    href: undefined, disabled: "true", title: "Future feature, not set up"});
+  run('setLang("zh")');
+  assert.deepEqual(bili(), {label: "哔哩哔哩（开发中）", hint: "未来功能，尚未设置", hintHidden: false,
+    href: undefined, disabled: "true", title: "未来功能，尚未设置"});
+  run('setLang("en")');
+  // Set -> a normal same-tab link, no WIP label or hint; a bad value from a broken server stays greyed out.
+  me = {...me, bili_url: "https://bili.car.example.com/"};
+  await run("refreshMe()");
+  assert.deepEqual(bili(), {label: "Bilibili", hint: "", hintHidden: true,
+    href: "https://bili.car.example.com/", disabled: undefined, title: undefined});
+  assert.equal(el("gobili").getAttribute("target"), undefined, "same tab");
+  run('setLang("zh")');
+  assert.equal(el("bililbl").textContent, "哔哩哔哩");
+  assert.equal(el("gobili").getAttribute("href"), "https://bili.car.example.com/");
+  run('setLang("en")');
+  me = {...me, bili_url: "javascript:alert(1)"};
+  await run("refreshMe()");
+  assert.equal(el("gobili").getAttribute("href"), undefined);
+  assert.equal(el("gobili").getAttribute("aria-disabled"), "true");
+  me = {ok: true, signed_in: false, has_car: false};
+  await run("refreshMe()");
 
   // A picked search result closes the overlay and plays on the main screen, in place of the QR.
   el("srchovl").hidden = false;

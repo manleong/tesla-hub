@@ -55,6 +55,16 @@ def _env(name, default=""):
 LYRICS_USER_AGENT = _env("LYRICS_USER_AGENT", default="tesla-hub (+https://github.com/manleong/tesla-hub)")
 ENABLE_MUSIXMATCH = _env("LYRICS_ENABLE_MUSIXMATCH", default="true").strip().lower() not in ("0", "false", "no", "off")
 
+# Optional bilibili mirror (services/bili, docs/BILIBILI.md). Empty = the menu shows a greyed-out
+# "Bilibili (WIP)" item; an http(s) URL or a same-site path (/bili/) makes it a normal link.
+# Anything else (javascript:, //host) is ignored, so a typo cannot put a script in the menu.
+def _bili_url(raw):
+    raw = (raw or "").strip()
+    return raw if re.match(r"^(https?://[^\s\"'<>]+|/(?!/)[^\s\"'<>]*)$", raw, re.I) else ""
+
+
+LYRICS_BILI_URL = _bili_url(_env("LYRICS_BILI_URL"))
+
 
 # Tesla API (Owner API or Fleet API host). Tokens are never configured here: each phone sign-in
 # stores its own account's tokens (see "Devices, accounts and the Tesla call budget").
@@ -909,7 +919,7 @@ def _me(dev):
 
 @app.route("/api/me")
 def api_me():
-    return jsonify({"ok": True, **_me(g.device)})
+    return jsonify({"ok": True, **_me(g.device), "bili_url": LYRICS_BILI_URL})
 
 
 @app.route("/api/signout", methods=["POST"])

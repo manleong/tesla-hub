@@ -21,6 +21,15 @@ Docker images built from this repository contain these packages. **The zhconv co
 such an image are under GPL-2.0-or-later**; their source is at the zhconv link above. If you
 distribute a built image, include the GPL-2.0 text and that source pointer with it.
 
+Optional bilibili mirror (`services/bili/`, only built with `--profile bili`):
+
+| Package | License | Source |
+|---|---|---|
+| aiohttp | Apache-2.0 | https://github.com/aio-libs/aiohttp |
+| brotli | MIT | https://github.com/google/brotli |
+
+`services/bili/` is lyp04's upstream `bili/` (commit `fa6e667`), unchanged, MIT.
+
 Base image: `python:3.12-slim` (Debian; its packages carry their own licenses).
 
 ## Services
@@ -28,7 +37,10 @@ Base image: `python:3.12-slim` (Debian; its packages carry their own licenses).
 This software calls third-party services at run time: Tesla (Owner API and Fleet API), LRCLIB,
 NetEase Cloud Music, KuGou, PetitLyrics, Musixmatch, the iTunes Search API and Google Translate.
 Several of these endpoints are unofficial (see [docs/LYRICS-SOURCES.md](docs/LYRICS-SOURCES.md)).
-Each service has its own terms; you are responsible for complying with them. Lyrics belong to
+Each service has its own terms; you are responsible for complying with them.
+The optional bilibili mirror re-serves bilibili's website (www.bilibili.com and its API and video
+hosts) through your server; bilibili's terms of service apply, and it is for private use with your
+own account only. Lyrics belong to
 their rights holders and are not stored in or distributed with this repository.
 
 Not affiliated with Tesla, TeslaMate, bilibili or any lyrics provider.
