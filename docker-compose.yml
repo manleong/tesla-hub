@@ -1,7 +1,8 @@
 # tesla-hub: synced lyrics and a bilibili mirror for the Tesla in-car browser.
 #
 #   cp .env.example .env        # then fill it in
-#   docker compose up -d --build
+#   docker compose up -d --build                    # lyrics only (the default)
+#   docker compose --profile bili up -d --build     # lyrics + the bilibili mirror
 #
 # Both services listen on BIND_ADDR (127.0.0.1 by default). Lyrics only, on a public port:
 #   BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics   (put HTTPS in front; see README)
@@ -56,13 +57,13 @@ services:
       REPORT_GITHUB_TOKEN: ${REPORT_GITHUB_TOKEN:-}
       REPORT_GITHUB_LABEL: ${REPORT_GITHUB_LABEL:-lyrics-mismatch}
     volumes:
-      - ./data/lyrics:/data
+      - ${LYRICS_DATA_DIR:-./data/lyrics}:/data   # Synology: an absolute path outside the share, see docs/SETUP-NAS.md
       - ./config:/config:ro        # allowed-cars.txt, see README; must be readable by uid 10001
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${LYRICS_PORT:-8475}:8475"
-    cpus: "1.0"
+    # No `cpus:` limit: Synology kernels lack the CFS quota it needs ("NanoCPUs can not be set").
     mem_limit: 512m
     pids_limit: 64
     healthcheck:
@@ -75,6 +76,7 @@ services:
   bili:
     <<: *hardening
     build: ./services/bili
+    profiles: [bili]          # optional; not started by a plain `docker compose up`
     image: tesla-hub-bili:latest
     container_name: tesla-hub-bili
     user: "10002:10002"
@@ -90,7 +92,6 @@ services:
       - /tmp
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${BILI_PORT:-8490}:8080"
-    cpus: "2.0"
     mem_limit: 768m
     pids_limit: 128
     healthcheck:
