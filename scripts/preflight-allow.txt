@@ -1,0 +1,9 @@
+# Fingerprints (first 12 hex of SHA-256 of the match) that scripts/preflight-push.ps1 accepts.
+# Only fake values belong here; each line says what it is. Values are never written in this file.
+ae07eace5e4a  # vin: example VIN ...000001 in config/allowed-cars.example.txt and tests
+faa838aee96f  # vin: example VIN ...000002 in config/allowed-cars.example.txt
+8c65d67fb6e1  # vin: test VIN ...000099 in services/lyrics/tests/run_auth_test.py
+09812f743d17  # vin: test VIN in the history of lyrics/tests/run_token_page_test.py (fake ...0000xx / ...999999)
+548eee9db8df  # vin: test VIN in the history of lyrics/tests/run_token_page_test.py (fake ...0000xx / ...999999)
+33ea101ddbe7  # pem-private-key: dummy "AAAA" key body written by services/lyrics/tests/run_fleet_test.py
+54eb0cfd2b9b  # secret-assign: upstream 5057b8b "password=TESLAMATE_DB_PASS" (a variable name, no value)

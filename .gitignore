@@ -29,3 +29,4 @@ venv/
 config/allowed-cars.txt
 *-result.txt
 lyrics-check.log
+.preflight-private
