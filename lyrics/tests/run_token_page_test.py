@@ -1,4 +1,4 @@
-"""Phone sign-in (owner-API paste and Fleet redirect), car pick, state reads and their cache, token
+"""Phone sign-in (owner-API paste), car pick, state reads and their cache, token
 refresh, the QR image. No network."""
 import hashlib
 import re
@@ -110,38 +110,7 @@ def test_several_cars_must_be_picked_and_an_unknown_car_is_refused():
         assert r.status_code == 404 and r.get_json()["error"] == "no_vehicle"
 
 
-def test_fleet_mode_redirects_back_and_keeps_the_secret_on_the_server():
-    reset()
-    fake = FakeTesla().add("alice", [(vin(1), "A")])
-    sent = []
-    inner = fake.http
-
-    def spy(url, data=None, headers=None, timeout=15):
-        sent.append((url, data))
-        return inner(url, data, headers, timeout)
-    fleet = dict(TESLA_CLIENT_ID="abc-123", TESLA_CLIENT_SECRET="s3cret-value",
-                 TESLA_REDIRECT_URI="https://hub.example/lyrics/auth/tesla/callback",
-                 API_HOST="https://fleet-api.prd.na.vn.cloud.tesla.com",
-                 TESLA_TOKEN_URL="https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token")
-    fake_url = fleet["TESLA_TOKEN_URL"]
-    with mock.patch.object(app, "_http", side_effect=spy), \
-         mock.patch.multiple(app, **fleet):
-        screen, phone = device(), Client("10.8.0.5")
-        s = _start(screen, phone, fake)
-        q = dict(up.parse_qsl(up.urlsplit(s["url"]).query))
-        assert s["mode"] == "redirect" and q["redirect_uri"] == fleet["TESLA_REDIRECT_URI"]
-        assert b"const FLEET=true;" in phone.get("/phone").data         # redirect sign-in stays the main path
-        assert "s3cret-value" not in s["url"] and "vehicle_device_data" in q["scope"]
-        assert phone.get("/auth/tesla/callback?code=" + "c" * 30 + "&state=wrong").status_code == 400 and not sent
-        r = phone.get("/auth/tesla/callback?code=" + fake.code_for("alice") + "&state=" + s["sid"])
-        assert r.status_code == 302 and r.headers["Location"] == "../../phone"
-        body = dict(up.parse_qsl(sent[0][1].decode()))
-        assert sent[0][0] == fake_url and body["client_secret"] == "s3cret-value" and body["audience"] == fleet["API_HOST"]
-        assert body["redirect_uri"] == fleet["TESLA_REDIRECT_URI"]
-        assert phone.post("/api/phone/cars", json={"sid": s["sid"]}).get_json()["chosen"] == "A"
-        assert screen.get("/api/state").get_json()["title"] == "Song 0001"
-    # without the secret and redirect URI the callback does nothing
-    assert Client("10.8.0.6").get("/auth/tesla/callback?code=" + "c" * 30 + "&state=x").status_code == 400
+# Fleet (Sign in with Tesla) has its own test: run_fleet_test.py
 
 
 def test_state_is_cached_asleep_is_reported_and_dead_login_asks_again():

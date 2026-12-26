@@ -35,7 +35,7 @@ def login(addr):
 ALL = [("GET", "/"), ("GET", "/index.html"), ("GET", "/phone"), ("GET", "/api/me"), ("GET", "/api/state"),
        ("GET", "/api/cars"), ("GET", "/api/usage"), ("GET", "/api/lyrics?title=a&artist=b"),
        ("GET", "/api/candidates?title=a&artist=b"), ("GET", "/api/settings"), ("GET", "/api/qr.svg"),
-       ("GET", "/auth/tesla/callback?code=abcdefghijkl&state=x"),
+       ("GET", "/phone?back=forgedticket"),
        ("POST", "/api/link/start"), ("POST", "/api/phone/confirm"), ("POST", "/api/phone/finish"),
        ("POST", "/api/phone/token"), ("POST", "/api/phone/cars"), ("POST", "/api/phone/car"),
        ("POST", "/api/signout"), ("POST", "/api/car"), ("POST", "/api/translate"), ("POST", "/api/report"),
@@ -246,7 +246,7 @@ with Env(fake):
 fresh()
 c = Client("10.9.7.1")
 for m, p in ALL:
-    if p in ("/", "/index.html", "/phone"):
+    if p in ("/", "/index.html") or p.startswith("/phone"):     # pages: the step-1 login page (checked in 2.)
         continue
     r = c.get(p) if m == "GET" else c.post(p, json={})
     assert r.status_code == 401, (p, r.status_code)

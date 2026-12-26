@@ -103,12 +103,16 @@ BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
     time; a second sign-in on the account replaces the pair for all of its screens.
   - **Tesla login modes**:
   - **Default (owner-API login, `client_id=ownerapi`, PKCE)**: since 2026 Tesla only accepts the redirect `tesla://auth/callback` for this client; `https://auth.tesla.com/void/callback` gives \"The 'redirect_uri' supplied is not registered for this 'client_id'\" ([Powerwall-Dashboard #762](https://github.com/jasonacox/Powerwall-Dashboard/discussions/762), [tesla_auth](https://github.com/adriankumpf/tesla_auth/blob/main/src/auth.rs), [TeslaPy](https://github.com/tdorssers/TeslaPy/blob/master/teslapy/__init__.py)). A phone browser cannot show or copy a `tesla://` address, so the phone page now makes the token path the main one: install the free iPhone app *Auth app for Tesla* (needs iOS 26 or newer; no Android app verified), sign in there, copy the Refresh token, paste it on the phone page. The server renews it. Works only as long as Tesla keeps the owner API alive.
-  - **Fleet API login**: you register an app at developer.tesla.com, own an HTTPS domain that
-    serves your public key under `/.well-known/appspecific/com.tesla.3p.public-key.pem`, register
-    the app in your region, allow `https://<your host>/…/auth/tesla/callback` as redirect URL,
-    and set `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI`, `TESLA_API_HOST` and
-    `TESLA_TOKEN_URL` (see `.env.example`). Tesla then sends the phone back to the server and
-    nothing is pasted. Sources: [third-party tokens](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens),
+  - **Fleet API login ("Sign in with Tesla")**: you register an app at developer.tesla.com for one
+    domain (`TESLA_FLEET_DOMAIN`, default `car.example.com`; Allowed Origin `https://<domain>`,
+    Redirect URI `https://<domain>/lyrics/`), host the public key at
+    `https://<domain>/.well-known/appspecific/com.tesla.3p.public-key.pem` for as long as the app is
+    used, register the domain once (`deploy/register-tesla-domain.sh`), and set `TESLA_CLIENT_ID`,
+    `TESLA_CLIENT_SECRET`, `TESLA_FLEET_DOMAIN`, `TESLA_REDIRECT_URI` (see `.env.example`). The button
+    shows on every host: a phone that started on another host (e.g. `car.example.net`) comes back from
+    Tesla to the domain's redirect URI, and is then sent back to its own host with a one-time ticket.
+    The domain is needed for sign-in and registration; daily use works on any host, and token
+    refresh is done by the server. Sources: [third-party tokens](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens),
     [owner login flow](https://tesla-api.timdorr.com/api-basics/authentication). Neither flow
     has been run against a real Tesla account here; the tests use stubbed answers.
   - **Paste a token instead** (second way in, on the same phone page, for when Tesla's login does not
@@ -267,7 +271,8 @@ its own.
 | `TESLA_MAX_CALLS_PER_HOUR` | `120` | Hard cap on Tesla calls per screen in any hour |
 | `TESLA_MAX_CALLS_PER_MONTH` | `4000` | Per screen and calendar month (UTC), kept across restarts |
 | `TESLA_MAX_CALLS_PER_ACCOUNT_MONTH`, `TESLA_MAX_CALLS_TOTAL_MONTH` | `8000`, `20000` | Per Tesla account, and for the whole server, per month |
-| `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI` | off | Fleet API phone sign-in (see above); blank = owner-API login |
+| `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI` | off, `https://<TESLA_FLEET_DOMAIN>/lyrics/` | Fleet API phone sign-in (see above); no secret = owner-API login |
+| `TESLA_FLEET_DOMAIN` | `car.example.com` | The Fleet app's domain (Allowed Origin, partner registration, hosted public key) |
 | `TRANSLATE_TARGET_LANG` | `zh-CN` | Target language of the optional lyric translation |
 | `REPORT_GITHUB_REPO`, `REPORT_GITHUB_TOKEN` | off | "Wrong lyrics" button files GitHub issues, see below |
 | `REPORT_GITHUB_LABEL` | `lyrics-mismatch` | Label for those issues |

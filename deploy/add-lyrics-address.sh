@@ -1,5 +1,6 @@
 #!/bin/sh
-# Puts /lyrics back on car.example.net (primary), car.example.com and car.example.org. Run as root, only when it stops working.
+# Puts /lyrics back on car.example.net (primary), car.example.com and car.example.org, plus the Tesla Fleet
+# public key path at the domain root of car.example.com (the Fleet domain) and car.example.net. Run as root, only when it stops working or after an update of this script.
 # Undo: rm /usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf && nginx -s reload (or copy the .bak back)
 C=/usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf
 LOG="/volume1/personal/Docker Project/tesla-hub/lyrics-check.log"
@@ -26,6 +27,13 @@ cat > "$WANT" <<'EOF'
 location = /lyrics {
     if ($host !~* ^car.example.(net|com|org)$) { return 404; }
     return 301 https://$host/lyrics/;
+}
+# Tesla Fleet API partner public key: Tesla reads it from the domain root of the app's Allowed Origin
+# (car.example.com); kept on car.example.net too.
+location = /.well-known/appspecific/com.tesla.3p.public-key.pem {
+    if ($host !~* ^car.example.(com|net)$) { return 404; }
+    proxy_pass http://127.0.0.1:8475/.well-known/appspecific/com.tesla.3p.public-key.pem;
+    proxy_set_header Host $host;
 }
 location ^~ /lyrics/ {
     if ($host !~* ^car.example.(net|com|org)$) { return 404; }
@@ -60,3 +68,7 @@ W=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve car.example.n
 [ "$W" = 200 ] && say "/lyrics (ddns.net primary): OK" || say "/lyrics (ddns.net): NOT WORKING (code $W)"
 W2=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve car.example.com:443:127.0.0.1 https://car.example.com/lyrics/)
 [ "$W2" = 200 ] && say "/lyrics (duckdns.org): OK" || say "/lyrics (duckdns.org): NOT WORKING (code $W2)"
+for H in car.example.com car.example.net; do
+    K=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve $H:443:127.0.0.1 https://$H/.well-known/appspecific/com.tesla.3p.public-key.pem)
+    [ "$K" = 200 ] && say "Tesla public key ($H): OK" || say "Tesla public key ($H): NOT SERVED (code $K; 404 = the app cannot read config/tesla/com.tesla.3p.public-key.pem: run deploy/make-tesla-key.sh)"
+done

@@ -40,8 +40,8 @@ button.car{text-align:left;font-weight:600}
     <button id="codego" data-i18n="next"></button>
   </div>
 </div>
-<!-- Sign in with Tesla (Fleet API / OAuth redirect). Shown only when the server runs in Fleet mode;
-     reserved for a later round, the token path below is the supported path today. -->
+<!-- Sign in with Tesla (Fleet API, OAuth code + PKCE). Shown when the server has the Fleet app set up, on
+     every host: Tesla returns to the registered domain, which sends the phone back here. Token is the other way. -->
 <div id="s2" class="step" hidden>
   <div><b class="n">2</b><span id="t2" data-i18n="t2"></span></div>
   <button id="go" disabled data-i18n="go"></button>
@@ -80,6 +80,8 @@ const I18N={
     codeph:"4-character code", next:"Continue",
     typeit:"Enter the 4-character code shown on the car screen.",
     t2:"Sign in on Tesla's website.", go:"Sign in with Tesla",
+    t2f:"Sign in on Tesla's own page. You return here automatically.",
+    introf:"Sign in with Tesla, or add a Tesla token, to connect your Tesla to the car screen you scanned. Other screens are not affected.",
     t3:"Tesla then shows “Page Not Found”. This is expected. Copy the address of that page, return here and select the button below.",
     paste:"Paste the address", manual:"Paste the address here",
     fbh_fleet:"Unable to sign in with Tesla? Use a token instead",
@@ -106,6 +108,7 @@ const I18N={
     e_token_store_unwritable:"The server cannot save tokens at the moment.",
     e_call_cap:"The Tesla request limit has been reached. Please try again later.",
     e_month_cap:"The monthly Tesla request limit has been reached.",
+    e_fleet_cap:"The monthly Tesla request limit has been reached. Please try again next month, or use a token.",
     e_upstream_unavailable:"Tesla did not respond. Please try again.",
     e_http:"Request failed (HTTP {s}).",
   },
@@ -118,6 +121,8 @@ const I18N={
     codeph:"4 位代码", next:"继续",
     typeit:"请输入车机屏幕上显示的 4 位代码。",
     t2:"在 Tesla 官方网站登录。", go:"使用 Tesla 账号登录",
+    t2f:"在 Tesla 官方页面登录，完成后将自动返回此处。",
+    introf:"使用 Tesla 账号登录或添加 Tesla 令牌，将 Tesla 连接到您扫描的车机屏幕。其他屏幕不受影响。",
     t3:"登录后 Tesla 会显示“Page Not Found”，这属于正常情况。请复制该页面的网址，返回此处并点击下方按钮。",
     paste:"粘贴网址", manual:"在此粘贴网址",
     fbh_fleet:"无法使用 Tesla 账号登录？改用令牌",
@@ -144,6 +149,7 @@ const I18N={
     e_token_store_unwritable:"服务器暂时无法保存令牌。",
     e_call_cap:"已达到 Tesla 请求上限，请稍后再试。",
     e_month_cap:"已达到本月 Tesla 请求上限。",
+    e_fleet_cap:"已达到本月 Tesla 请求上限。请下月再试，或改用令牌。",
     e_upstream_unavailable:"Tesla 未响应，请重试。",
     e_http:"请求失败（HTTP {s}）。",
   },
@@ -165,6 +171,7 @@ function applyLang(){
   for(const el of document.querySelectorAll("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
   for(const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
   $("fbh").textContent=t(FLEET?"fbh_fleet":"fbh"); $("fbt").textContent=t("fbt");
+  if(FLEET){ $("intro").textContent=t("introf"); $("t2").textContent=t("t2f"); }
   if(!$("url").hidden) $("url").placeholder=t("manual");
   if(msgKey) $("msg").textContent=t(msgKey);
   if(!$("done").hidden) $("done").textContent=t("done")+(doneName?"  ("+doneName+")":"");
@@ -269,5 +276,7 @@ $("tokgo").onclick=async()=>{
   }catch(e){ msg(String(e)); }
   finally{ btn.disabled=false; }
 };
-if(sid && !lid){ for(const id of ["s1","s2","fb"]) $(id).hidden=true; carStep(); }   // back from Tesla's redirect (Fleet mode)
+// Back from "Sign in with Tesla": the server sent this tab to phone?back=<one-time ticket>; the sign-in id is in sessionStorage.
+if(new URLSearchParams(location.search).has("back")) try{ history.replaceState(null,"","phone"); }catch(e){}
+if(sid && !lid){ for(const id of ["s1","s2","fb","intro"]) $(id).hidden=true; carStep(); }
 </script></body></html>

@@ -61,7 +61,12 @@ TESLA_CLIENT_ID = _env("TESLA_CLIENT_ID", default="ownerapi")
 # the month. Kept across restarts. Fleet API gives a $10 monthly credit = 5000 data calls at $0.002
 # (every status below 500 is billed, 408 included), so the defaults leave headroom.
 MAX_CALLS_PER_HOUR = int(_env("TESLA_MAX_CALLS_PER_HOUR", default="120"))
-MAX_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_MONTH", default="4000"))
+# Fleet API price per data call and the monthly credit Tesla gives (USD). Only used for the estimate and
+# the default cap: TESLA_MAX_CALLS_PER_MONTH defaults to 80% of the credit, so a month stays free.
+FLEET_PRICE_USD = float(_env("TESLA_FLEET_PRICE_USD", default="0.002"))
+FLEET_CREDIT_USD = float(_env("TESLA_FLEET_CREDIT_USD", default="10"))
+MAX_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_MONTH",
+                               default=str(int(FLEET_CREDIT_USD * 0.8 / FLEET_PRICE_USD + 1e-9))))
 MAX_ACCOUNT_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_ACCOUNT_MONTH", default="8000"))
 MAX_TOTAL_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_TOTAL_MONTH", default="20000"))
 # Optional allowlist of VINs (comma or space separated). Empty = any car may be used.
@@ -75,8 +80,26 @@ ALLOWED_VINS_FILE = _env("ALLOWED_VINS_FILE", default="/config/allowed-cars.txt"
 # (your own Fleet API app) Tesla redirects to this server and nothing is pasted.
 TESLA_AUTH_URL = _env("TESLA_AUTH_URL", default="https://auth.tesla.com/oauth2/v3/authorize")
 TESLA_CLIENT_SECRET = _env("TESLA_CLIENT_SECRET").strip()
-TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI").strip()
+# The Fleet app's domain: its Allowed Origin is https://<domain>, the partner registration names it, and
+# the public key must stay hosted on it. Other hosts (e.g. car.example.net) still get "Sign in with Tesla":
+# Tesla returns to the domain's redirect URI, and the phone is then sent back to the host it started on.
+TESLA_FLEET_DOMAIN = _env("TESLA_FLEET_DOMAIN", default="car.example.com").strip().lower()
+# One or more redirect URIs (comma or space separated), each registered in the Tesla app exactly as
+# written. Default https://<TESLA_FLEET_DOMAIN>/lyrics/. A phone uses the one on its own host if there is
+# one, else the first.
+TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI", default="https://%s/lyrics/" % TESLA_FLEET_DOMAIN).strip()
 TESLA_SCOPE = _env("TESLA_SCOPE")
+# Accounts signed in through "Sign in with Tesla" (Fleet API) use these; pasted tokens keep API_HOST /
+# TESLA_TOKEN_URL above. Region: na = North America + Asia-Pacific (Singapore), eu = Europe/Middle East/Africa.
+FLEET_REGIONS = {"na": "https://fleet-api.prd.na.vn.cloud.tesla.com",
+                 "eu": "https://fleet-api.prd.eu.vn.cloud.tesla.com",
+                 "cn": "https://fleet-api.prd.cn.vn.cloud.tesla.cn"}
+TESLA_FLEET_REGION = _env("TESLA_FLEET_REGION", default="na").strip().lower()
+FLEET_API_HOST = _env("TESLA_FLEET_API_HOST", default=FLEET_REGIONS.get(TESLA_FLEET_REGION, FLEET_REGIONS["na"]))
+FLEET_TOKEN_URL = _env("TESLA_FLEET_TOKEN_URL", default="https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token")
+# The Fleet API partner public key, served at /.well-known/appspecific/com.tesla.3p.public-key.pem.
+# Only the PUBLIC key goes here; the private key stays outside the image and outside git.
+TESLA_PUBLIC_KEY_FILE = _env("TESLA_PUBLIC_KEY_FILE", default="/config/tesla/com.tesla.3p.public-key.pem")
 OWNER_REDIRECT_URI = "tesla://auth/callback"   # Tesla changed ownerapi from https://auth.tesla.com/void/callback
 
 # Runtime data files (live on the mounted /data volume).
@@ -372,13 +395,13 @@ def _hub_state():
     """The in-memory store, loaded from HUB_FILE on first use. Caller holds _hub_lock."""
     global _hub
     if _hub is None:
-        hub = {"devices": {}, "accounts": {}, "total": {"m": "", "used": 0}}
+        hub = {"devices": {}, "accounts": {}, "total": {"m": "", "used": 0}, "fleet": {"m": "", "used": 0}}
         try:
             with open(HUB_FILE, encoding="utf-8") as f:
                 data = json.load(f)
             for key in hub:
                 if isinstance(data.get(key), dict):
-                    hub[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)} if key != "total" else data[key]
+                    hub[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)} if key not in ("total", "fleet") else data[key]
         except Exception:
             pass
         _hub = hub
@@ -507,8 +530,9 @@ def _jwt_exp(token):
         return None
 
 
-def _account_store(acct, access, refresh):
-    """Create or update an account's tokens (an update replaces the pair every device on it uses)."""
+def _account_store(acct, access, refresh, fleet=None):
+    """Create or update an account's tokens (an update replaces the pair every device on it uses).
+    `fleet`: True = tokens from "Sign in with Tesla" (Fleet API), False = pasted; None = unchanged."""
     with _hub_lock:
         hub = _hub_state()
         if acct not in hub["accounts"]:
@@ -517,7 +541,15 @@ def _account_store(acct, access, refresh):
                 raise RuntimeError("server_full")
             hub["accounts"][acct] = {"created": time.time(), "m": "", "used": 0}
         hub["accounts"][acct].update(access=access, refresh=refresh, updated=time.time())
+        if fleet is not None:
+            hub["accounts"][acct]["fleet"] = bool(fleet)
         _hub_save()
+
+
+def _account_fleet(acct):
+    with _hub_lock:
+        a = _hub_state()["accounts"].get(acct)
+        return bool(a and a.get("fleet"))
 
 
 def _account_tokens(acct):
@@ -530,12 +562,19 @@ def _acct_lock(acct):
     return _acct_locks[int(_sha(acct)[:8], 16) % len(_acct_locks)]
 
 
-def _refresh_grant(refresh):
+def _paste_client_id():
+    """Client id for pasted tokens: with "Sign in with Tesla" on, TESLA_CLIENT_ID is that app, and pasted
+    tokens (Auth app for Tesla) belong to the owner-API client."""
+    return "ownerapi" if _fleet_login() else TESLA_CLIENT_ID
+
+
+def _refresh_grant(refresh, fleet=False):
     """(access, refresh) Tesla issues for a refresh token. Raises on failure."""
-    form = {"grant_type": "refresh_token", "client_id": TESLA_CLIENT_ID, "refresh_token": refresh}
-    if TESLA_CLIENT_ID == "ownerapi":
+    client = TESLA_CLIENT_ID if fleet else _paste_client_id()
+    form = {"grant_type": "refresh_token", "client_id": client, "refresh_token": refresh}
+    if client == "ownerapi":
         form["scope"] = "openid email offline_access"
-    _, txt = _http(TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
+    _, txt = _http(FLEET_TOKEN_URL if fleet else TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
                    headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=15)
     data = json.loads(txt)
     access = data.get("access_token") or ""
@@ -552,7 +591,12 @@ def _refresh_access(acct, refresh):
         app.logger.error("hub file not writable: refresh skipped so the single-use refresh token is not lost")
         raise RuntimeError("token_store_unwritable")
     _acct_try[acct] = time.time()
-    access, new_refresh = _refresh_grant(refresh)
+    fleet = _account_fleet(acct)
+    if fleet:
+        why = _take_fleet_call()             # a Fleet refresh counts against the monthly cap too
+        if why:
+            raise CallCapReached(why)
+    access, new_refresh = _refresh_grant(refresh, fleet)
     _account_store(acct, access, new_refresh)
     return access
 
@@ -606,6 +650,9 @@ def _take_call(dev, acct):
         if d["used"] >= MAX_CALLS_PER_MONTH or a["used"] >= MAX_ACCOUNT_CALLS_PER_MONTH \
                 or total["used"] >= MAX_TOTAL_CALLS_PER_MONTH:
             return "month_cap"
+        fleet = _fleet_month(hub) if a.get("fleet") else None
+        if fleet is not None and fleet["used"] >= MAX_CALLS_PER_MONTH:
+            return "fleet_cap"
         now, day = time.time(), time.strftime("%Y-%m-%d")
         rt = _rt.setdefault(dev, {"recent": collections.deque(), "day": "", "today": 0})
         while rt["recent"] and now - rt["recent"][0] >= 3600:
@@ -619,8 +666,44 @@ def _take_call(dev, acct):
         d["used"] += 1
         a["used"] += 1
         total["used"] += 1
+        if fleet is not None:
+            fleet["used"] += 1
         _hub_save()
         return ""
+
+
+# Fleet API spend guard: every call the server makes for a "Sign in with Tesla" account (data reads, the
+# car list, token exchange and refresh, answered or failed) counts in one server-wide counter per UTC month,
+# stopped at MAX_CALLS_PER_MONTH. Tesla bills the app, not a screen, so this is the number that costs money.
+# (Tesla says token calls are not billed; they are counted anyway, so the cap errs on the safe side.)
+def _fleet_month(hub):
+    """The current month's Fleet counter, reset at a new UTC month. Caller holds _hub_lock."""
+    rec = hub.setdefault("fleet", {"m": "", "used": 0})
+    if rec.get("m") != _month_key():
+        rec["m"], rec["used"] = _month_key(), 0
+    return rec
+
+
+def _take_fleet_call():
+    """Claim one Fleet call that belongs to no screen (token exchange, refresh). "" or "fleet_cap"."""
+    with _hub_lock:
+        rec = _fleet_month(_hub_state())
+        if rec["used"] >= MAX_CALLS_PER_MONTH:
+            return "fleet_cap"
+        rec["used"] += 1
+        _hub_save()
+        return ""
+
+
+def _fleet_stats():
+    with _hub_lock:
+        used = _fleet_month(_hub_state())["used"]
+    m = _month_key()
+    y, mo = int(m[:4]), int(m[5:])
+    return {"month": m, "used": used, "cap": MAX_CALLS_PER_MONTH, "left": max(0, MAX_CALLS_PER_MONTH - used),
+            "warn": used >= MAX_CALLS_PER_MONTH * 0.8, "stopped": used >= MAX_CALLS_PER_MONTH,
+            "resets": "%04d-%02d-01" % (y + mo // 12, mo % 12 + 1),
+            "est_usd": round(used * FLEET_PRICE_USD, 2), "price_usd": FLEET_PRICE_USD, "credit_usd": FLEET_CREDIT_USD}
 
 
 def _call_stats(dev):
@@ -636,17 +719,22 @@ def _call_stats(dev):
                    (MAX_ACCOUNT_CALLS_PER_MONTH - used(a)) if a else MAX_ACCOUNT_CALLS_PER_MONTH)
         rt = _rt.get(dev)
         now, day = time.time(), time.strftime("%Y-%m-%d")
-        return {"today": rt["today"] if rt and rt["day"] == day else 0,
-                "hour": sum(1 for t in rt["recent"] if now - t < 3600) if rt else 0,
-                "cap": MAX_CALLS_PER_HOUR, "month": used(d), "month_cap": MAX_CALLS_PER_MONTH,
-                "month_left": max(0, left)}
+        out = {"today": rt["today"] if rt and rt["day"] == day else 0,
+               "hour": sum(1 for t in rt["recent"] if now - t < 3600) if rt else 0,
+               "cap": MAX_CALLS_PER_HOUR, "month": used(d), "month_cap": MAX_CALLS_PER_MONTH,
+               "month_left": max(0, left), "fleet": bool(a.get("fleet"))}
+    if out["fleet"]:                    # this screen runs on the Fleet API: the server-wide spend counter
+        out["fleet_month"] = _fleet_stats()
+        out["month_left"] = min(out["month_left"], out["fleet_month"]["left"])
+    return out
 
 
 def _tesla_get(path, access, dev, acct):
     why = _take_call(dev, acct)
     if why:
         raise CallCapReached(why)
-    return _http(API_HOST + path, headers={"Authorization": "Bearer " + access})
+    host = FLEET_API_HOST if _account_fleet(acct) else API_HOST
+    return _http(host + path, headers={"Authorization": "Bearer " + access})
 
 
 def _acct_get(dev, acct, path):
@@ -665,8 +753,9 @@ def _acct_get(dev, acct, path):
 
 @app.route("/api/usage")
 def api_usage():
-    """Tesla call counters of this device. Costs no Tesla call."""
-    return jsonify({"ok": True, "calls": _call_stats(g.device)})
+    """Tesla call counters of this device, plus the server's Fleet API month (used, cap, estimated cost).
+    Costs no Tesla call."""
+    return jsonify({"ok": True, "calls": _call_stats(g.device), "fleet": _fleet_stats() if _fleet_login() else None})
 
 
 # ---- cars ----
@@ -981,7 +1070,8 @@ CONFIRM_FAILS = 10                     # wrong confirm codes one client address 
 # Reachable without a device cookie: static pages, routes that need a secret (a link or a sign-in id),
 # and Tesla's redirect carrying that sign-in id as `state`.
 OPEN_PATHS = {"/healthz", "/phone", "/api/qr.svg", "/api/phone/confirm", "/api/phone/finish", "/api/phone/token",
-              "/api/phone/cars", "/api/phone/car", "/api/phone/peek", "/auth/tesla/callback"}
+              "/api/phone/cars", "/api/phone/car", "/api/phone/peek",
+              "/.well-known/appspecific/com.tesla.3p.public-key.pem"}
 _rates = {}            # (bucket, client address) -> deque of event times
 
 
@@ -1058,7 +1148,7 @@ PAIR_MAX_PENDING = 10
 PAIR_STARTS_PER_HOUR = 30
 PIN_FAILS = 5                    # wrong PINs per address per 15 minutes
 GATE_OPEN = {"/healthz", "/login", "/api/auth/status", "/api/auth/pair/start", "/api/auth/pair/poll",
-             "/api/auth/login", "/api/auth/qr.svg"}
+             "/api/auth/login", "/api/auth/qr.svg", "/.well-known/appspecific/com.tesla.3p.public-key.pem"}
 _login_lock = threading.Lock()
 _logged_in = None                # sha256(cookie) -> {"created": ts}; loaded from SESSIONS_FILE on first use
 _pairs = {}                      # pairing id -> {"poll", "created", "approved", "used", "code", "linked"}
@@ -1135,6 +1225,87 @@ def _is_logged_in(page=None):
     return g.get(key)
 
 
+# "Sign in with Tesla" (Fleet API) returns to the registered redirect URI, which is the app root
+# (https://car.example.com/lyrics/): GET /?code=..&state=.. (or ?error=..&state=..). Handled here, before
+# the PIN gate and the device cookie, because the phone may have no cookie (step-2 link). `state` must be a
+# pending sign-in that started a Fleet redirect and has not been used; the code is exchanged once with its
+# PKCE verifier and the client secret. Then the phone goes on to the car pick with a one-time `back` ticket
+# that lets exactly one GET /phone through the gate (the page's own calls are authorised by the sign-in id).
+# A phone that started on another host (car.example.net) is sent back there: its sign-in id is in that
+# host's sessionStorage, and its cookies (if any) are per host.
+_CALLBACK_FAIL = {
+    "login_expired": ("This sign-in has expired or was already used. Scan the QR code on the car screen again.",
+                      "此次登录已过期或已被使用，请重新扫描车机屏幕上的二维码。"),
+    "login_failed": ("Tesla declined the sign-in. Scan the QR code on the car screen and try again.",
+                     "Tesla 拒绝了此次登录，请重新扫描车机屏幕上的二维码后重试。"),
+    "cancelled": ("Sign-in was cancelled on Tesla's page. Nothing was connected.",
+                  "已在 Tesla 页面取消登录，未连接任何内容。"),
+    "fleet_cap": ("The monthly Tesla request limit has been reached. Try again next month.",
+                  "已达到本月 Tesla 请求上限，请下月再试。"),
+    "server_full": ("The server cannot add another account.", "服务器无法再添加账号。"),
+}
+
+
+def _callback_fail(why):
+    en, zh = _CALLBACK_FAIL.get(why, _CALLBACK_FAIL["login_failed"])
+    return Response("%s\n\n%s\n" % (en, zh), 400, mimetype="text/plain", headers=_NO_STORE)
+
+
+@app.before_request
+def _fleet_callback():
+    if not (request.method == "GET" and request.path == "/" and "state" in request.args
+            and ("code" in request.args or "error" in request.args) and _fleet_login()):
+        return None
+    if not _rate("callback", CONFIRMS_PER_HOUR, 3600):
+        return _callback_fail("login_failed")
+    sid = request.args.get("state", "")
+    with _pend_lock:
+        pending = _login_get(sid)
+        fleet = bool(pending and pending.get("redirect") and not pending.get("exchanged"))
+    if not fleet:
+        _rate("confirm_fail", CONFIRM_FAILS, 900)          # a forged or replayed state counts as a wrong code
+        return _callback_fail("login_expired")
+    code = request.args.get("code", "")
+    if "error" in request.args or not re.fullmatch(r"[A-Za-z0-9._~-]{10,2048}", code):
+        with _pend_lock:
+            if pending is _login_get(sid):
+                pending["exchanged"] = True
+        return _callback_fail("cancelled" if "error" in request.args else "login_failed")
+    failed = _login_finish_code(sid, code)
+    if failed:
+        return _callback_fail(failed)
+    ticket = secrets.token_urlsafe(18)
+    with _pend_lock:
+        live = _login_get(sid)
+        if live is not None:
+            live["back"] = _sha(ticket)
+    resp = Response("", 302, headers=_NO_STORE)
+    home = pending.get("home") or ""
+    if home and home != _request_host():
+        # The phone started on another host (car screen on car.example.net): back to the same app path
+        # there. `home` was stored at confirm time, so this request cannot steer it.
+        resp.headers["Location"] = "https://%s%sphone?back=%s" % (
+            home, urllib.parse.urlsplit(pending["redirect"]).path or "/", ticket)
+    else:
+        resp.headers["Location"] = "phone?back=" + ticket  # relative: /lyrics/ -> /lyrics/phone
+    return resp
+
+
+def _back_ticket_ok():
+    """GET /phone?back=<ticket> right after a Fleet callback: one use, within LINK_AUTH_SID_SECS."""
+    ticket = request.args.get("back", "")
+    if request.method != "GET" or request.path != "/phone" or not ticket or len(ticket) > 64:
+        return False
+    h = _sha(ticket)
+    with _pend_lock:
+        _expire_pending()
+        for p in _logins.values():
+            if p.get("back") and hmac.compare_digest(p["back"], h):
+                p["back"] = ""
+                return time.time() - p["created"] <= LINK_AUTH_SID_SECS
+    return False
+
+
 @app.before_request
 def _login_gate():
     """First level: registered before the device cookie check, so nothing behind it is reached."""
@@ -1145,7 +1316,7 @@ def _login_gate():
                         503, mimetype="text/plain", headers=_NO_STORE)
     if _is_logged_in():
         return None
-    if _step2_link_gate():
+    if _step2_link_gate() or _back_ticket_ok():
         return None
     if request.method == "GET" and request.path in PAGE_PATHS:
         return Response(LOGIN_HTML, mimetype="text/html", headers=_NO_STORE)   # same address, so ?c= survives
@@ -1424,8 +1595,29 @@ def _fleet_login():
     return bool(TESLA_CLIENT_SECRET and TESLA_REDIRECT_URI and TESLA_CLIENT_ID != "ownerapi")
 
 
-def _login_redirect_uri():
-    return TESLA_REDIRECT_URI if _fleet_login() else OWNER_REDIRECT_URI
+def _request_host():
+    if TRUST_PROXY:
+        fwd = request.headers.get("X-Forwarded-Host", "").split(",")[-1].strip()
+        if fwd:
+            return fwd.lower()
+    return request.host.lower()
+
+
+def _fleet_redirect():
+    """The registered redirect URI for this request: the one on this host if there is one, else the first
+    (e.g. a phone on car.example.net signs in through https://car.example.com/lyrics/). "" = Fleet off."""
+    if not _fleet_login():
+        return ""
+    uris = [u for u in re.split(r"[,\s]+", TESLA_REDIRECT_URI) if urllib.parse.urlsplit(u).scheme == "https"]
+    host = _request_host()
+    return next((u for u in uris if urllib.parse.urlsplit(u).netloc.lower() == host), uris[0] if uris else "")
+
+
+def _phone_home():
+    """The host the phone is on, kept with its sign-in so the callback (on the redirect URI's host) can send
+    it back there: its sign-in id is in that host's sessionStorage. "" if the Host header looks odd."""
+    host = _request_host()
+    return host if re.fullmatch(r"[a-z0-9.-]{1,253}(:[0-9]{1,5})?", host) else ""
 
 
 def _expire_pending():
@@ -1506,14 +1698,16 @@ def api_phone_confirm():
             link["auth_used"] = True
         while len(_logins) >= LOGIN_MAX_PENDING:
             del _logins[min(_logins, key=lambda k: _logins[k]["created"])]
+        redirect = _fleet_redirect()          # "" = owner-API paste mode (no Fleet, or not on this host)
         _logins[sid] = {"dev": link["dev"], "verifier": verifier, "created": time.time(), "acct": "", "cars": None,
-                        "by_link": by_link}
-    scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if _fleet_login()
+                        "by_link": by_link, "redirect": redirect, "home": _phone_home() if redirect else ""}
+    scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if redirect
                             else "openid email offline_access")
-    q = {"client_id": TESLA_CLIENT_ID, "redirect_uri": _login_redirect_uri(), "response_type": "code",
+    q = {"client_id": TESLA_CLIENT_ID if redirect else _paste_client_id(),
+         "redirect_uri": redirect or OWNER_REDIRECT_URI, "response_type": "code",
          "scope": scope, "state": sid, "code_challenge": challenge, "code_challenge_method": "S256",
          "locale": "en-US", "prompt": "login"}
-    return jsonify({"ok": True, "sid": sid, "mode": "redirect" if _fleet_login() else "paste",
+    return jsonify({"ok": True, "sid": sid, "mode": "redirect" if redirect else "paste",
                     "url": TESLA_AUTH_URL + "?" + urllib.parse.urlencode(q)})
 
 
@@ -1537,14 +1731,15 @@ def api_phone_peek():
     return jsonify({"ok": True, "code": code})
 
 
-def _login_exchange(code, verifier):
-    """Trade an authorization code for tokens. Raises on failure."""
-    form = {"grant_type": "authorization_code", "client_id": TESLA_CLIENT_ID, "code": code,
-            "redirect_uri": _login_redirect_uri(), "code_verifier": verifier}
-    if _fleet_login():
+def _login_exchange(code, verifier, redirect=""):
+    """Trade an authorization code for tokens. `redirect`: the Fleet redirect URI the sign-in started
+    with ("" = owner-API paste mode). Raises on failure."""
+    form = {"grant_type": "authorization_code", "client_id": TESLA_CLIENT_ID if redirect else _paste_client_id(),
+            "code": code, "redirect_uri": redirect or OWNER_REDIRECT_URI, "code_verifier": verifier}
+    if redirect:
         form["client_secret"] = TESLA_CLIENT_SECRET
-        form["audience"] = API_HOST
-    _, txt = _http(TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
+        form["audience"] = FLEET_API_HOST
+    _, txt = _http(FLEET_TOKEN_URL if redirect else TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
                    headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=15)
     data = json.loads(txt)
     access, refresh = data.get("access_token") or "", data.get("refresh_token") or ""
@@ -1560,14 +1755,18 @@ def _login_finish_code(sid, code):
     Returns an error name or None."""
     with _pend_lock:
         pending = _login_get(sid)
-        verifier = pending["verifier"] if pending else None
-    if not verifier:
-        return "login_expired"
+        if not pending or pending.get("exchanged"):
+            return "login_expired"            # unknown state, or a replayed Fleet callback
+        verifier, redirect = pending["verifier"], pending.get("redirect") or ""
+        if redirect:
+            pending["exchanged"] = True       # Fleet: one callback per sign-in (paste mode may retry)
+    if redirect and _take_fleet_call():
+        return "fleet_cap"
     try:
-        access, refresh = _login_exchange(code, verifier)
+        access, refresh = _login_exchange(code, verifier, redirect)
         acct = _account_id(access)
         with _acct_lock(acct):
-            _account_store(acct, access, refresh)
+            _account_store(acct, access, refresh, fleet=bool(redirect))
     except RuntimeError as e:
         if str(e) == "server_full":
             return "server_full"
@@ -1623,21 +1822,6 @@ def api_phone_finish():
     if failed:
         return jsonify({"ok": False, "error": failed}), _LOGIN_ERR_STATUS.get(failed, 403)
     return jsonify({"ok": True})
-
-
-@app.route("/auth/tesla/callback")
-def auth_tesla_callback():
-    """Fleet API mode: Tesla sends the browser here. Back to the phone page afterwards."""
-    sid = request.args.get("state", "")
-    code = request.args.get("code", "")
-    if not (_fleet_login() and code and re.fullmatch(r"[A-Za-z0-9._~-]{10,2048}", code)):
-        return Response("Sign-in failed. Close this page and try again.", 400, mimetype="text/plain")
-    failed = _login_finish_code(sid, code)
-    if failed:
-        return Response("Sign-in failed (%s). Close this page and try again." % failed, 400, mimetype="text/plain")
-    resp = Response("", 302)
-    resp.headers["Location"] = "../../phone"      # this route is two levels below the app root
-    return resp
 
 
 def _pending_account(sid):
@@ -1767,9 +1951,23 @@ def api_phone_car():
     return _finish_binding(sid, pending, car)
 
 
+@app.route("/.well-known/appspecific/com.tesla.3p.public-key.pem")
+def tesla_public_key():
+    """The Fleet API partner PUBLIC key (Tesla fetches it from the domain root, so the reverse proxy must
+    send this path here). Only a PEM public key is served; anything else in the file is refused."""
+    try:
+        pem = Path(TESLA_PUBLIC_KEY_FILE).read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError):
+        return Response("not found\n", 404, mimetype="text/plain")
+    if not re.fullmatch(r"\s*-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]{40,400}-----END PUBLIC KEY-----\s*", pem):
+        app.logger.error("TESLA_PUBLIC_KEY_FILE is not a PEM public key; not served")
+        return Response("not found\n", 404, mimetype="text/plain")
+    return Response(pem.strip() + "\n", mimetype="application/x-pem-file")
+
+
 @app.route("/phone")
 def phone_page():
-    return Response(PHONE_HTML.replace("/*FLEET*/false", "true" if _fleet_login() else "false"), mimetype="text/html", headers={"Cache-Control": "no-store"})
+    return Response(PHONE_HTML.replace("/*FLEET*/false", "true" if _fleet_redirect() else "false"), mimetype="text/html", headers={"Cache-Control": "no-store"})
 
 
 def _qr_response(suffix, query_re):

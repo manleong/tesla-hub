@@ -114,7 +114,7 @@ class FakeTesla:
 
     def http(self, url, data=None, headers=None, timeout=15):
         err = lambda code: urllib.error.HTTPError(url, code, "x", {}, None)
-        if url == app.TESLA_TOKEN_URL:
+        if url in (app.TESLA_TOKEN_URL, app.FLEET_TOKEN_URL):
             form = dict(urllib.parse.parse_qsl(data.decode()))
             if form["grant_type"] == "authorization_code":
                 sub = self.codes.pop(form["code"], None)
