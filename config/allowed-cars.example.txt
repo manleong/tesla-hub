@@ -1,0 +1,11 @@
+# Cars that may use this server. One VIN per line (17 characters); text after # is a comment.
+# Copy this file to allowed-cars.txt in the same folder and put your own VINs in it.
+#
+# While allowed-cars.txt exists it is the WHOLE list: only these cars can be connected, and a screen
+# that is already signed in with a car you delete here stops working at its next refresh.
+# An empty list allows no car. The file is re-read whenever it changes: no restart needed.
+# If the file exists but the server cannot read it, no car is allowed and the container log says so.
+# No file at all = the TESLA_ALLOWED_VINS setting in .env applies (empty = any car).
+
+5YJ3E1EA7KF000001   # example: my Model 3
+7SAYGDEE0PA000002   # example: my Model Y

@@ -22,19 +22,21 @@ services:
   lyrics:
     <<: *hardening
     build: ./lyrics
+    pull_policy: build        # `docker compose up` rebuilds when the source changed
     image: tesla-hub-lyrics:latest
     container_name: tesla-hub-lyrics
     user: "10001:10001"
     stop_grace_period: 70s
     environment:
-      TESLA_ACCESS_TOKEN: ${TESLA_ACCESS_TOKEN:-}
-      TESLA_REFRESH_TOKEN: ${TESLA_REFRESH_TOKEN:-}
-      TESLA_VIN: ${TESLA_VIN:-}
       TESLA_API_HOST: ${TESLA_API_HOST:-https://owner-api.teslamotors.com}
       TESLA_TOKEN_URL: ${TESLA_TOKEN_URL:-https://auth.tesla.com/oauth2/v3/token}
       TESLA_CLIENT_ID: ${TESLA_CLIENT_ID:-ownerapi}
       TESLA_MAX_CALLS_PER_HOUR: ${TESLA_MAX_CALLS_PER_HOUR:-120}
       TESLA_MAX_CALLS_PER_MONTH: ${TESLA_MAX_CALLS_PER_MONTH:-4000}
+      TESLA_MAX_CALLS_PER_ACCOUNT_MONTH: ${TESLA_MAX_CALLS_PER_ACCOUNT_MONTH:-8000}
+      TESLA_MAX_CALLS_TOTAL_MONTH: ${TESLA_MAX_CALLS_TOTAL_MONTH:-20000}
+      TESLA_ALLOWED_VINS: ${TESLA_ALLOWED_VINS:-}
+      ALLOWED_VINS_FILE: ${ALLOWED_VINS_FILE:-/config/allowed-cars.txt}
       TESLA_AUTH_URL: ${TESLA_AUTH_URL:-https://auth.tesla.com/oauth2/v3/authorize}
       TESLA_CLIENT_SECRET: ${TESLA_CLIENT_SECRET:-}
       TESLA_REDIRECT_URI: ${TESLA_REDIRECT_URI:-}
@@ -42,12 +44,17 @@ services:
       TOKEN_PAGE_PIN: ${TOKEN_PAGE_PIN:-}
       LYRICS_LOGIN: ${LYRICS_LOGIN:-on}
       TRUST_PROXY: ${TRUST_PROXY:-0}
+      COOKIE_PATH: ${COOKIE_PATH:-/}
+      MAX_DEVICES: ${MAX_DEVICES:-300}
+      MAX_ACCOUNTS: ${MAX_ACCOUNTS:-100}
+      MAX_DEVICES_PER_ACCOUNT: ${MAX_DEVICES_PER_ACCOUNT:-8}
       TRANSLATE_TARGET_LANG: ${TRANSLATE_TARGET_LANG:-zh-CN}
       REPORT_GITHUB_REPO: ${REPORT_GITHUB_REPO:-}
       REPORT_GITHUB_TOKEN: ${REPORT_GITHUB_TOKEN:-}
       REPORT_GITHUB_LABEL: ${REPORT_GITHUB_LABEL:-lyrics-mismatch}
     volumes:
       - ./data/lyrics:/data
+      - ./config:/config:ro        # allowed-cars.txt, see README; must be readable by uid 10001
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
     ports:

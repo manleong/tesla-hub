@@ -5,8 +5,8 @@
 #                         expect to sit at the root)
 #
 # Everything is behind a login (auth_request to oauth2-proxy, see oauth2-proxy.cfg.example).
-# This is not optional: the mirror carries your bilibili login and the lyrics API has
-# none. TLS is left out (terminate it here or in front, e.g. a Cloudflare tunnel).
+# This is not optional for the mirror, which carries your bilibili login. (The lyrics location is
+# open on purpose, see below.) TLS is left out (terminate it here or in front, e.g. a Cloudflare tunnel).
 
 map $http_upgrade $connection_upgrade {
     default upgrade;
@@ -54,14 +54,15 @@ server {
         add_header Cache-Control "no-cache" always;
     }
 
-    # lyrics (the page uses relative URLs, so any prefix works)
+    # lyrics (the page uses relative URLs, so any prefix works). No auth_request here on purpose:
+    # the service keeps every screen's Tesla account separate and may be public. Set TRUST_PROXY=1
+    # and COOKIE_PATH=/lyrics/ in .env. Put auth_request back to keep it to your own users.
     location = /lyrics { return 301 https://$host/lyrics/; }
     location ^~ /lyrics/ {
-        auth_request /oauth2/auth;
-        error_page 401 = @signin;
         proxy_pass       http://127.0.0.1:8475/;
         proxy_set_header Host              $host;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     }
 
     # 继续观看 banner on the menu: the mirror's last video

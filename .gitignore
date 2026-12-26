@@ -21,3 +21,4 @@ __pycache__/
 # Local copies of the deploy examples
 deploy/oauth2-proxy.cfg
 deploy/emails.txt
+config/allowed-cars.txt

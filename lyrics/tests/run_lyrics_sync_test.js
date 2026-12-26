@@ -438,6 +438,7 @@ async function countStateCalls(mode, opts = {}) {
     Date,
     fetch: async (url) => {
       if (String(url) === "api/state") { calls += 1; return {ok: true, json: async () => songState()}; }
+      if (String(url) === "api/link/start") return {ok: true, json: async () => ({ok: true, lid: "abc123xyz", code: "AB12", ttl: 600})};
       return {ok: true, json: async () => ({})};
     },
   });
@@ -456,8 +457,10 @@ async function countStateCalls(mode, opts = {}) {
     await vm.runInContext('document.getElementById("syncbtn").onclick(); new Promise(r=>r())', context);
   }
   if (opts.signedOut) {
+    await new Promise((r) => setImmediate(r));
     assert.equal(elements.get("signin").style.display, "flex", "QR panel shown when the car is not signed in");
-    assert.match(elements.get("signin").innerHTML, /api\/token\/qr\.svg\?u=/);
+    assert.match(elements.get("signin").innerHTML, /api\/qr\.svg\?u=/);
+    assert.match(elements.get("signin").innerHTML, /AB12/, "the code to type on the phone is shown");
   }
   return calls;
 }

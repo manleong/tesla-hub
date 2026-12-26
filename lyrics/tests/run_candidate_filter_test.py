@@ -1,19 +1,17 @@
-import importlib.util
 import os
-from pathlib import Path
 from unittest import mock
 
 os.environ["DISABLE_MXM_WARMUP"] = "1"
 
-APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
-spec = importlib.util.spec_from_file_location("tesla_hub_lyrics_app", APP_PATH)
-app = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(app)
-app.LOGIN_REQUIRED = False      # these tests are about other things; run_auth_test.py covers the login
+import sys
+sys.path.insert(0, os.path.dirname(__file__))
+from hubtest import app, reset, device as _client, FakeTesla, Env, sign_in, vin  # noqa: E402
+
+reset()         # a temp data folder: these tests never touch /data
 
 
 def main():
-    client = app.app.test_client()
+    client = _client()
 
     bad_lrc = "[00:00.00-1] 作词 : Example Writer\n[00:00.00-1] 作曲 : Example Composer\n"
     good_lrc = "\n".join(f"[00:{i:02d}.00]line {i}" for i in range(5))

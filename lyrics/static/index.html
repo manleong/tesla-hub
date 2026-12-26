@@ -35,10 +35,13 @@ body{background:var(--page-bg);color:var(--fg);
 .ln.cur{color:var(--line-cur);opacity:1;transform:scale(1.04)}
 #hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
  color:var(--dim);font-size:20px;padding:30px}
-#signin{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;
- text-align:center;color:var(--fg);font-size:20px;padding:20px;background:var(--bg,transparent)}
-#signin img{background:#fff;border-radius:12px;padding:6px}
+#signin{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:safe center;gap:min(14px,1.8vh);
+ text-align:center;color:var(--fg);font-size:min(20px,3.2vh);padding:min(20px,2vh) 20px;background:var(--bg,transparent);overflow-y:auto}
+#signin img{background:#fff;border-radius:12px;padding:6px;width:min(220px,30vh);height:auto;aspect-ratio:1;flex:0 0 auto}
 #signin .hint{font-size:15px;color:var(--dim)}
+#signin .code{font-size:min(40px,6.5vh);line-height:1.1;font-weight:700;letter-spacing:.3em;padding-left:.3em}
+#signin button{border:1px solid var(--button-border);border-radius:14px;background:var(--button-bg);color:var(--fg);
+ min-height:52px;padding:0 22px;font-size:18px;font-weight:600;cursor:pointer;min-width:240px}
 #ctl{flex:0 0 auto;position:relative;display:flex;align-items:center;justify-content:center;gap:16px;
  padding:14px 24px calc(14px + env(safe-area-inset-bottom));background:var(--panel);
  border-top:1px solid var(--panel-border);font-size:16px;color:var(--dim);flex-wrap:wrap;min-height:76px}
@@ -67,9 +70,10 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 #gstep .row .lbl{flex:1 1 auto;font-size:16px;color:var(--fg);white-space:nowrap}
 #gstep .row button{flex:0 0 auto;width:48px;height:48px;min-width:0;min-height:0;padding:0;border-radius:50%;font-size:22px;font-weight:400}
 #gstep #goff{flex:0 0 auto;min-width:60px;text-align:center;font-variant-numeric:tabular-nums}
-#gstep .hint,#tokqr .hint{margin-top:4px;font-size:13px;color:var(--dim)}
-#tokqr{flex:0 0 auto;margin-top:12px;padding-top:12px;border-top:1px solid var(--panel-border);text-align:center}
-#tokqr img{background:#fff;border-radius:8px}
+#gstep .hint,#acct .hint{margin-top:4px;font-size:13px;color:var(--dim)}
+#acct{flex:0 0 auto;margin-top:12px;padding-top:12px;border-top:1px solid var(--panel-border)}
+#acct .row{display:flex;gap:10px;margin-top:8px}
+#acct .row button{flex:1 1 0;min-width:0;padding:0 8px;font-size:15px}
 /* filter chips sit on their own line(s) above the list, free to wrap to two rows */
 #candbar{flex:0 0 auto;margin-bottom:10px}
 #candbar b{display:block;margin-bottom:8px}
@@ -167,7 +171,11 @@ const STATE_FAIL_HINT_AFTER=4;
 // shrug off malformed data.
 async function getJSON(url,opts){
   const r=await fetch(url,opts);
-  if(r.status===401){ location.reload(); throw new Error("HTTP 401"); }   // session gone: the login page appears
+  if(r.status===401){   // no device cookie (cleared, or blocked): reload once so the page hands out a new one
+    let t=0; try{ t=+sessionStorage.getItem("hub:reload")||0; }catch(e){}
+    if(Date.now()-t>15000){ try{ sessionStorage.setItem("hub:reload",Date.now()); }catch(e){} location.reload(); }
+    throw new Error("HTTP 401");
+  }
   if(!r.ok) throw new Error("HTTP "+r.status);
   return r.json();
 }
@@ -240,7 +248,9 @@ async function poll(){
       st=null; clearCurrentSong(); $("title").textContent="—"; $("meta").textContent=""; setLyrics([]);
       showHint("车辆休眠中 — 唤醒并开始播放后，按下方「同步」");
     } else if(!d.ok && d.error==="not_signed_in"){
-      st=null; showSignIn(d.updated||0);
+      st=null; showSignIn();
+    } else if(!d.ok && d.error==="not_allowed"){
+      st=null; showCars("This car is not allowed on this server · 此服务器不允许使用这辆车");
     } else { showHint("读取失败: "+(d.error||"?")); }
     renderCalls();
   }catch(e){
@@ -264,25 +274,68 @@ function renderCalls(){
 async function loadUsage(){
   try{ const d=await getJSON("api/usage",{cache:"no-store"}); lastCalls=d.calls; renderCalls(); return d.calls; }catch(e){ return null; }
 }
-// Not signed in: show a QR code for the phone page and wait. The wait polls only the free
-// token-status endpoint, never Tesla; a newer token file than the one that failed ends it.
-let signinTimer=null, signinSince=0;
-function showSignIn(updated){
-  signinSince=updated; clearTimeout(pollTimer);
+// Not signed in: the screen shows a QR code plus a 4-character code. The phone scans, types the code,
+// signs in with Tesla and picks the car; this screen then continues by itself. While it waits it asks
+// only /api/me (free, never Tesla).
+let signinTimer=null, linkUntil=0;
+function panel(mode){
+  clearTimeout(pollTimer);
+  const box=$("signin"); box.style.display="flex"; $("hint").style.display="none"; box.dataset.mode=mode; return box;
+}
+async function postJSON(url,body){
+  const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body||{})});
+  return [r,await r.json().catch(()=>({}))];
+}
+async function showSignIn(){
   const box=$("signin");
-  if(!box.firstChild) box.innerHTML=`<div>用手机扫码登录 Tesla · Scan to sign in with your phone</div>`+
-    `<img alt="QR" width="220" height="220" src="api/token/qr.svg?u=${encodeURIComponent(new URL("token",location.href).href)}">`+
-    `<div class="hint">手机上输入 PIN → 用 Tesla 账号登录 · Enter the PIN, then “Sign in with Tesla”</div>`;
-  box.style.display="flex"; $("hint").style.display="none";
-  if(!signinTimer) signinTimer=setInterval(async()=>{
+  if(box.dataset.mode==="qr" && box.style.display==="flex" && Date.now()<linkUntil){ watchMe(); return; }
+  panel("qr");
+  const [r,d]=await postJSON("api/link/start");
+  if(!d.ok){ box.textContent = d.error==="too_many_attempts" ? "Too many tries, wait a while · 尝试太多次，请稍后再试" : "…"; return; }
+  linkUntil=Date.now()+d.ttl*1000-15000;
+  const link=new URL("phone",location.href).href+"?c="+encodeURIComponent(d.lid);
+  box.innerHTML=`<div>Scan with your phone to connect your Tesla · 用手机扫码连接 Tesla</div>`+
+    `<img alt="QR" width="220" height="220" src="api/qr.svg?u=${encodeURIComponent(link)}">`+
+    `<div class="code">${esc(d.code)}</div>`+
+    `<div class="hint">Type this code on your phone · 在手机上输入这个代码</div>`;
+  watchMe();
+}
+function watchMe(){
+  if(signinTimer) return;
+  signinTimer=setInterval(async()=>{
     if(document.hidden) return;
-    try{ const d=await getJSON("api/token/status",{cache:"no-store"});
-      if(d.configured && (d.updated||0)>signinSince){ hideSignIn(); runPoll(); } }catch(e){}
+    try{ const d=await getJSON("api/me",{cache:"no-store"});
+      if(d.signed_in && d.has_car && $("signin").dataset.mode==="qr"){ hideSignIn(); runPoll(); }
+      else if(!d.signed_in && $("signin").dataset.mode==="qr" && Date.now()>=linkUntil){ clearInterval(signinTimer); signinTimer=null; showSignIn(); }
+    }catch(e){}
   },3000);
+}
+// Pick (or switch) the car this screen is in: one Tesla call, one tap.
+async function showCars(note){
+  const box=panel("cars"); box.textContent="…";
+  const r=await fetch("api/cars",{cache:"no-store"}); const d=await r.json().catch(()=>({}));
+  if(r.status===401 && d.error==="not_signed_in"){ return showSignIn(); }
+  box.textContent="";
+  const title=document.createElement("div"); title.textContent=note || "Which car is this screen in? · 这块屏幕在哪辆车里？"; box.appendChild(title);
+  if(d.ok){
+    for(const c of d.cars){
+      const b=document.createElement("button"); b.textContent=c.name+"  ·  …"+c.tail+(c.id===d.current?"  ✓":"");
+      b.onclick=async()=>{ const [r2,d2]=await postJSON("api/car",{id:c.id});
+        if(d2.ok){ hideSignIn(); st=null; clearCurrentSong(); setLyrics([]); runPoll(); } };
+      box.appendChild(b);
+    }
+  } else { const m=document.createElement("div"); m.className="hint"; m.textContent=d.error==="no_vehicle"?"No car on this Tesla account · 此账号下没有车辆":d.error==="not_allowed"?"This server does not allow your car · 此服务器不允许使用你的车辆":"Could not load the cars, try again · 无法读取车辆，请重试"; box.appendChild(m); }
+  const out=document.createElement("button"); out.textContent="Sign out · 退出登录";
+  out.onclick=signOut; box.appendChild(out);
+  if(d.ok && d.current){ const back=document.createElement("button"); back.textContent="Cancel · 取消"; back.onclick=()=>{ hideSignIn(); runPoll(); }; box.appendChild(back); }
+}
+async function signOut(){
+  await postJSON("api/signout"); st=null; clearCurrentSong(); setLyrics([]); $("title").textContent="—"; $("meta").textContent="";
+  $("signin").dataset.mode=""; showSignIn();
 }
 function hideSignIn(){
   if(signinTimer){ clearInterval(signinTimer); signinTimer=null; }
-  $("signin").style.display="none";
+  const box=$("signin"); box.style.display="none"; box.dataset.mode="";
 }
 
 function mockState(){
@@ -447,10 +500,13 @@ function infoSkeleton(){
     `<button id="gm" aria-label="全局提前 0.5 秒">−</button><span id="goff">${(globalOffset>0?"+":"") + globalOffset.toFixed(1)}s</span><button id="gp" aria-label="全局推后 0.5 秒">+</button></div>`+
     `<div class="hint">所有歌都生效，歌词慢了按 −</div></div>`+
     (REPORTS_ENABLED && !MOCK ? `<button id="reportbtn">歌词不对？提交反馈</button><div id="reportmsg"></div>` : "")+
-    `<div id="tokqr"><img alt="换令牌二维码" width="120" height="120" src="api/token/qr.svg?u=${encodeURIComponent(new URL("token",location.href).href)}">`+
-    `<div class="hint">手机扫码，粘贴新的 Tesla 令牌</div><div class="hint" id="tokexp"></div></div>`;
-  fetch("api/token/status",{cache:"no-store"}).then(r=>r.json()).then(d=>{
-    if($("tokexp") && d.expires_at) $("tokexp").textContent="令牌到期："+new Date(d.expires_at*1000).toLocaleString();
+    `<div id="acct"><div id="acctcar"></div><div class="hint">Switch car or sign out · 换车或退出登录</div>`+
+    `<div class="row"><button id="swcar">Switch car · 换车</button><button id="signout">Sign out · 退出</button></div></div>`;
+  refreshMe();
+}
+function refreshMe(){
+  fetch("api/me",{cache:"no-store"}).then(r=>r.json()).then(d=>{
+    if($("acctcar")) $("acctcar").textContent = d.signed_in ? ("Tesla: "+(d.car||"?")+(d.tail?"  …"+d.tail:"")) : "Not signed in · 未登录";
   }).catch(()=>{});
 }
 function srcSkeleton(){
@@ -508,7 +564,7 @@ async function selectCandidate(id){
 function savePrefs(){
   if(curTitle) writeLocalPref(curTitle,curArtist,curSource,curOffset);
 }
-$("infobtn").onclick=()=>{ const show=$("infopanel").classList.toggle("show"); if(show){ if($("srcpanel"))$("srcpanel").classList.remove("show"); updateInfo(); } };
+$("infobtn").onclick=()=>{ const show=$("infopanel").classList.toggle("show"); if(show){ if($("srcpanel"))$("srcpanel").classList.remove("show"); updateInfo(); refreshMe(); } };
 $("srcbtn").onclick=()=>{ const show=$("srcpanel").classList.toggle("show"); if(show){ if($("infopanel"))$("infopanel").classList.remove("show"); if(!candLoaded && !candLoading && curTitle) loadCandidates(); else renderCands(); } };
 document.addEventListener("click",e=>{ if(!e.target.closest(".info")){ if($("infopanel"))$("infopanel").classList.remove("show"); if($("srcpanel"))$("srcpanel").classList.remove("show"); } });
 $("om").onclick=()=>{ curOffset=Math.max(-10,Math.round((curOffset-STEP)*10)/10); allowLyricRewind=true; updateCtl(); savePrefs(); };
@@ -521,6 +577,8 @@ $("infopanel").onclick=e=>{
   const b=e.target.closest("button"); if(!b) return;
   if(b.id==="gm") setGlobalOffset(globalOffset-STEP); else if(b.id==="gp") setGlobalOffset(globalOffset+STEP);
   else if(b.id==="reportbtn") sendReport(b);
+  else if(b.id==="swcar"){ $("infopanel").classList.remove("show"); showCars(); }
+  else if(b.id==="signout"){ $("infopanel").classList.remove("show"); signOut(); }
 };
 // 「歌词不对」: the server files a GitHub issue (track, source, offset; nothing personal)
 async function sendReport(btn){

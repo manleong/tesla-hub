@@ -9,8 +9,9 @@ installation:
 
 - **Menu** (`menu/`): an app-style launcher with a clock, a 继续观看 (continue watching)
   banner and tiles for the lyrics, the bilibili mirror, TeslaMate and Grafana.
-- **Lyrics** (`lyrics/`): synced lyrics for whatever the car is playing, with a Tesla token
-  you paste in (or let it refresh), and low-call read modes. Formerly `teslamate-lyrics`.
+- **Lyrics** (`lyrics/`): synced lyrics for whatever the car is playing. Any number of cars can
+  use one server: each screen signs in to its own Tesla account from a phone (QR code, no app
+  password), with low-call read modes. Formerly `teslamate-lyrics`.
 - **bilibili mirror** (`bili/`): the bilibili desktop site through a reverse proxy, adapted
   to the car's browser: Chinese UI, page scaled to the ~800 px window, wide player, a tab
   back to the menu, and video drawn on a canvas.
@@ -18,9 +19,10 @@ installation:
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 > [!IMPORTANT]
-> - Neither service has a login of its own. Publish them **only** behind a reverse proxy
+> - The bilibili mirror has no login of its own. Publish it **only** behind a reverse proxy
 >   with authentication (an example with nginx + oauth2-proxy is in `deploy/`). The mirror
->   carries your bilibili login; anyone who can reach it uses your account.
+>   carries your bilibili login; anyone who can reach it uses your account. The lyrics
+>   service is different: it can be public, see [Lyrics only](#lyrics-only-no-teslamate).
 > - The bilibili mirror is for personal use with your own account. Do not host it for
 >   others. bilibili's terms of service apply.
 > - Do not watch video while driving.
@@ -29,10 +31,10 @@ Not affiliated with Tesla, TeslaMate or bilibili.
 
 ## Requirements
 
-- A Tesla access token (and optionally a refresh token), see [Lyrics only](#lyrics-only-no-teslamate)
+- For lyrics: nothing to configure. Each user signs in to their own Tesla account, see [Lyrics only](#lyrics-only-no-teslamate)
 - Docker Engine with Compose v2
-- A reverse proxy with HTTPS and a login in front (nginx + oauth2-proxy, Cloudflare Access,
-  …)
+- A reverse proxy with HTTPS in front (nginx, Caddy, …); for the mirror also a login (oauth2-proxy,
+  Cloudflare Access, …)
 - For the bilibili mirror: a residential internet connection. bilibili answers datacenter
   IP addresses with a 412 risk-control page.
 
@@ -42,7 +44,7 @@ Not affiliated with Tesla, TeslaMate or bilibili.
 git clone https://github.com/lyp04/tesla-hub.git /opt/tesla-hub
 cd /opt/tesla-hub
 
-cp .env.example .env && chmod 600 .env      # fill in TOKEN_PAGE_PIN, TESLA_VIN, ...
+cp .env.example .env && chmod 600 .env      # optional: caps, TESLA_ALLOWED_VINS, COOKIE_PATH, ...
 sudo install -d -m 700 -o 10001 -g 10001 data/lyrics
 sudo install -d -m 700 -o 10002 -g 10002 data/bili
 
@@ -54,18 +56,52 @@ Only the mirror? Start just that service: `docker compose up -d --build bili`.
 
 ### Lyrics only (no TeslaMate)
 
-The lyrics service needs only a Tesla token. Set `TOKEN_PAGE_PIN` (6+ characters) and
-`TESLA_VIN` in `.env`, then run just that service:
+The lyrics service needs no Tesla token in `.env`. A **PIN login** (`TOKEN_PAGE_PIN`, 6+ characters)
+sits in front of everything; behind it, every browser (a car
+screen, a phone, a laptop) is its own **device**: it signs in to its own Tesla account, picks its own
+car, and keeps its own lyric offset and call counters. Nobody can read or change another device's
+car, state or token.
 
 ```bash
 BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
 ```
 
-- **Sign in from your phone**: with no token yet (or after Tesla rejects it) the car page shows
-  a QR code. On the phone: enter the PIN, tap **Sign in with Tesla**, log in on Tesla's own
-  page, and the server stores the refresh token and picks the car (a list when the account has
-  several). The car page notices by itself. Your Tesla password is only ever typed on Tesla's
-  page. Two modes:
+- **PIN login (first level)**: without the login cookie only `/healthz` and the login page's own
+  routes answer (`/login`, `/api/auth/status`, `/api/auth/pair/start`, `/api/auth/pair/poll`,
+  `/api/auth/login`, `/api/auth/qr.svg`). Everything else, the car page, `/phone`, all APIs and the
+  Tesla callback, gets the login page (pages) or 401 (APIs). **No PIN set = closed** (503 with a
+  message). `LYRICS_LOGIN=off` turns the gate off, only for a proxy that logs people in. Wrong PINs
+  are counted per address: 5 in 15 minutes lock that address. The login cookie (`hub_login`) lasts 180
+  days, is HttpOnly and uses `COOKIE_PATH`; all addresses are relative, so a sub-path such as
+  `/lyrics/` works.
+- **One path with one QR** (the car page does this by itself when it is not signed in):
+  1. On the car: the login page shows a QR code and **4 characters**. (Typing the PIN on the screen
+     also works.)
+  2. On the phone: scan the QR code and type the PIN. A phone that is already logged in skips this.
+  3. The same phone page continues to that screen's Tesla sign-in: type the 4 characters, tap
+     **Sign in with Tesla**. No second QR, no second PIN. A phone that scans the car's Tesla QR
+     before it has logged in is asked for the PIN first and comes back to the same page.
+  4. The car page moves on by itself to the lyrics. A car that already has its Tesla linked goes from
+     the PIN straight to the lyrics.
+  Then:
+  3. Log in on Tesla's own page; your password is only ever typed there. Tesla then shows a
+     "Page Not Found" page (default mode): copy the address at the top, go back and tap **Paste
+     the address**. It reads the clipboard; if the browser refuses, a box appears to paste into.
+     In Fleet mode nothing is pasted.
+  4. If the account has several cars, tap the one this screen is in. The car page continues by
+     itself. The phone does not need to stay signed in to anything.
+  - **Two cars on one account**: sign the second screen in the same way and pick the other car.
+    **Different accounts**: each screen simply signs in to its own. **Switch car** and **Sign out**
+    are in the info panel (歌词信息) on the car page. Signing out the last screen of an account
+    deletes that account's tokens from the server.
+  - **Why the 4 characters**: they are not in the QR code. A link someone sends you cannot connect
+    your Tesla account to their screen (or theirs to yours) unless you can read the code off that
+    screen. Five wrong codes kill the link; ten wrong codes from one address lock that address for
+    15 minutes.
+  - **Accounts shared by screens**: Tesla's refresh token is single use, so tokens belong to the
+    account, not the screen. Every screen on an account uses the same stored pair, one refresh at a
+    time; a second sign-in on the account replaces the pair for all of its screens.
+  - **Tesla login modes**:
   - **Default (owner-API login, `client_id=ownerapi`, PKCE)**: needs nothing registered. Tesla
     ends the login on a "Page Not Found" page at `auth.tesla.com/void/callback`; copy that
     address from the browser and paste it into the page. Works only as long as Tesla keeps the
@@ -78,21 +114,25 @@ BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
     nothing is pasted. Sources: [third-party tokens](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens),
     [owner login flow](https://tesla-api.timdorr.com/api-basics/authentication). Neither flow
     has been run against a real Tesla account here; the tests use stubbed answers.
-- **Paste a token instead** (fallback, same page, under "Paste a token instead"): an access token
-  (about 8 h) or a refresh token. With a refresh token the server renews the access token itself
-  and stores each new single-use refresh token (and the chosen car) in
-  `data/lyrics/tesla-token.json`. `TESLA_ACCESS_TOKEN` / `TESLA_REFRESH_TOKEN` in `.env` are only
-  the first values. Tokens are never shown back or logged. Five wrong PINs lock the page for 15 minutes.
+  - **Paste a token instead** (second way in, on the same phone page, for when Tesla's login does not
+    work): still type the 4 characters first, then paste an access token (about 8 hours; renewed only
+    if that account already has a refresh token here) or a refresh token (the server renews it and
+    stores each new single-use one). The car is picked automatically as above. The server asks Tesla
+    to accept an access token before it trusts who it names, so a made-up token cannot attach someone
+    else's account to your screen. It is per screen, like the normal sign-in.
+  - `TESLA_ACCESS_TOKEN`, `TESLA_REFRESH_TOKEN` and `TESLA_VIN` are gone: a token in `.env` would be
+    shared by every visitor. `TOKEN_PAGE_PIN` and `LYRICS_LOGIN` are the PIN login above.
 - **Read modes** (button next to 同步): **歌尾** (default) makes two reads per song, one about a
   third of the way in (catches a skip, seek or pause made early) and one when the song should
   end (the next song); between reads the lyrics follow a local clock. **手动** reads only when you
   press 同步; **实时** is the old polling every few seconds. No reads while the page is hidden,
   the song is paused, or the car sleeps: press 同步 to resume. About 40 reads an hour (3-minute
   songs); an hour a day is about 1200 a month.
-- **Tesla call limits**: `TESLA_MAX_CALLS_PER_HOUR` (default 120) and `TESLA_MAX_CALLS_PER_MONTH`
-  (default 4000, calendar month UTC) stop all Tesla calls on the server. The month count is kept
-  in `data/lyrics/tesla-calls.json`, so a restart does not reset it, and it is shown on the page
-  as `API 本月 used/limit · 剩 left`. Fleet API pays $10 of calls each month ($0.002 each, 5000
+- **Tesla call limits**, all counted in `data/lyrics/hub.json`, so a restart does not reset them:
+  per screen `TESLA_MAX_CALLS_PER_HOUR` (default 120) and `TESLA_MAX_CALLS_PER_MONTH` (default
+  4000, calendar month UTC); per Tesla account `TESLA_MAX_CALLS_PER_ACCOUNT_MONTH` (default 8000,
+  all its screens together); for the whole server `TESLA_MAX_CALLS_TOTAL_MONTH` (default 20000).
+  The page shows `API 本月 used/limit · 剩 left`, where left is what remains under the tightest cap. Fleet API pays $10 of calls each month ($0.002 each, 5000
   calls); every answer below HTTP 500 is billed, a 408 "asleep" included. Tesla facts to plan
   for ([billing](https://developer.tesla.com/docs/fleet-api/billing-and-limits),
   [announcements](https://developer.tesla.com/docs/fleet-api/announcements), read 2026-12-26):
@@ -107,17 +147,34 @@ BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics
   or at the song end; press **同步** right after a skip (the page says so next to the button).
   Likewise, when the car sleeps or you pause, the page stops reading: wake the car, start the
   music, press 同步.
-- A public port means the PIN, the login address and tokens cross the internet: put HTTPS in front (a reverse
-  proxy with a certificate), never plain HTTP. Anyone who can open the lyrics page can spend
-  your hourly call budget, so keep the cap low.
+- A public port means the Tesla login address and the device cookie cross the internet: put HTTPS in
+  front (a reverse proxy with a certificate), never plain HTTP.
 
-### Login and HTTPS on a public address
+### Public use
 
-The lyrics page and every API need a login, except `/healthz`. Set `TOKEN_PAGE_PIN` (10+
-random characters), open the page on the car: it shows a QR code, scan it with your phone,
-enter the PIN once, tap approve. The car then keeps a 180-day cookie, so nothing is typed in
-the car. Your phone is signed in as well (no PIN again). Unsigned requests are refused before
-they reach Tesla, so strangers cannot spend your calls. Wrong PINs are counted per address.
+The lyrics page can be open to everyone: it hands each new browser a device cookie (`hub_device`,
+random, kept hashed on the server) and nothing else works without it. A device that is not signed
+in is answered without any Tesla call. What stops abuse:
+
+- Limits: `MAX_DEVICES` (default 300; devices that never signed in are replaced oldest first, signed-in
+  ones never are, a full server says so), `MAX_ACCOUNTS` (100), `MAX_DEVICES_PER_ACCOUNT` (8; the one
+  unused longest is signed out), 60 new devices, 30 QR codes and 30 phone sign-ins per hour per
+  client address, and the call caps above.
+- **Allowed cars** (who may connect): put your cars in a text file, one VIN per line, `#` starts a
+  comment ([`config/allowed-cars.example.txt`](config/allowed-cars.example.txt)). The file is read on
+  every use, so an edit takes effect at once with no restart, and removing a VIN also stops screens
+  that are already signed in with that car (they show "not allowed" and make no Tesla call). While the
+  file exists it is the whole list (an empty list allows no car). If it exists but cannot be read, no
+  car is allowed and the log says `NO car is allowed`. No file = `TESLA_ALLOWED_VINS` in `.env`
+  (comma separated, empty = any car). The compose file mounts `./config` read-only at `/config`
+  (`ALLOWED_VINS_FILE`, default `/config/allowed-cars.txt`).
+- `TRUST_PROXY=1` behind exactly one reverse proxy that appends the client address to
+  `X-Forwarded-For` (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`), or all
+  limits count the proxy as one client.
+- `COOKIE_PATH`: behind a sub-path such as `/lyrics/` set `COOKIE_PATH=/lyrics/`, so the cookie is
+  not sent to the other apps on the same host.
+- Do not put the lyrics location behind your own login if you want others to use it; keep the login
+  for the bilibili mirror (see [`deploy/nginx.conf.example`](deploy/nginx.conf.example)).
 
 HTTPS in four steps (Caddy gets and renews the certificate by itself):
 
@@ -129,11 +186,40 @@ HTTPS in four steps (Caddy gets and renews the certificate by itself):
 
 No domain or no open ports? Use [Tailscale](https://tailscale.com) or a Cloudflare Tunnel
 instead of forwarding ports, or keep the port on your LAN. Do not publish port 8475 itself over
-plain HTTP. If your own proxy already logs people in (the section below), set `LYRICS_LOGIN=off`.
-The sessions are stored hashed in `data/lyrics/sessions.json`; delete that file to sign every
-screen out. Create the data folder first so the server can write it:
-`sudo install -d -m 700 -o 10001 -g 10001 data/lyrics`. If it cannot, the page says so and the
-server refuses to refresh the Tesla token (a refresh token is single use and would be lost).
+plain HTTP. Delete `data/lyrics/hub.json` to sign every screen out. Create the data folder first so
+the server can write it: `sudo install -d -m 700 -o 10001 -g 10001 data/lyrics`. If it cannot, the
+page says so and the server refuses to refresh a Tesla token (a refresh token is single use and
+would be lost).
+
+### Allowed cars on the NAS (DSM)
+
+Compose runs the container as uid 10001, which DSM does not know, so the folder and the file must be
+readable by "Everyone" (read only). In `/volume1/personal/Docker Project/tesla-hub/`, next to `docker-compose.yml`:
+
+1. Make a folder `config` (File Station: Create > Create folder). Copy `config/allowed-cars.example.txt`
+   into it and rename the copy to `allowed-cars.txt`. Put your VINs in it (File Station: right-click >
+   Open with Text Editor).
+2. Right-click the `config` folder > Properties > Permission > Create: User or group **Everyone**, tick
+   **Read** (all of it), tick "Apply to this folder, sub-folders and files", Save. Check `allowed-cars.txt`
+   shows the same permission.
+3. In `docker-compose.yml` the lyrics service has `- ./config:/config:ro` under `volumes:` (mounted as a folder,
+   not a single file, so File Station's save-as-new-file edits are seen).
+4. `docker compose up -d --build lyrics` once. After that, edit `allowed-cars.txt` any time: no restart.
+5. Check: `docker logs tesla-hub-lyrics 2>&1 | grep allowed-cars` shows `allowed-cars file loaded: N car(s)`
+   after the first request that needs the list. If it says `cannot be read` or `NO car is allowed`,
+   the permission in step 2 is missing: no car can connect until fixed (it fails closed on purpose).
+
+### Updating from the single-login version (PIN, `tesla-token.json`)
+
+Nothing is migrated on purpose: the old token belonged to one person and must not become every
+visitor's. After updating, the car shows the QR code once; sign in as above.
+
+1. Copy the new `lyrics/` folder and `docker-compose.yml`, then `docker compose up -d --build lyrics`.
+2. In `.env` delete `TESLA_ACCESS_TOKEN`, `TESLA_REFRESH_TOKEN`, `TESLA_VIN` (unused now); keep `TOKEN_PAGE_PIN` and `LYRICS_LOGIN`; add `COOKIE_PATH=/lyrics/` behind a sub-path and keep `TRUST_PROXY=1`.
+3. `data/lyrics` stays owned by uid/gid 10001. The new `hub.json` is created there.
+4. Create the allowed-cars file as above (without it any car may connect).
+5. After the first sign-in delete `data/lyrics/tesla-token.json`, `sessions.json`, `settings.json`
+   and `tesla-calls.json`. They are ignored, and the first holds a live refresh token.
 
 ### Reverse proxy and login
 
@@ -173,13 +259,17 @@ its own.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `TESLA_ACCESS_TOKEN`, `TESLA_REFRESH_TOKEN` | blank | First tokens; the token file from `/token` wins |
-| `TOKEN_PAGE_PIN` | off | PIN of the `/token` page (6+ characters) |
-| `TESLA_VIN` | first car | Car whose media to follow |
+| `ALLOWED_VINS_FILE` | `/config/allowed-cars.txt` | Allowed cars, one VIN per line, editable without a restart; while it exists it replaces `TESLA_ALLOWED_VINS` |
+| `TESLA_ALLOWED_VINS` | empty | Comma separated VINs, used only when that file is missing; empty = any car |
+| `TOKEN_PAGE_PIN` | empty = closed | PIN of the login in front of everything (6+ characters) |
+| `LYRICS_LOGIN` | `on` | `off` only behind a proxy that already logs people in |
+| `COOKIE_PATH` | `/` | Path of the login and device cookies; `/lyrics/` behind that sub-path |
+| `MAX_DEVICES`, `MAX_ACCOUNTS`, `MAX_DEVICES_PER_ACCOUNT` | `300`, `100`, `8` | Stored screens, Tesla accounts, screens per account |
 | `TESLA_API_HOST` | Owner API | Or a Fleet API host, e.g. `https://fleet-api.prd.na.vn.cloud.tesla.com` |
 | `TESLA_TOKEN_URL`, `TESLA_CLIENT_ID` | `auth.tesla.com`, `ownerapi` | Where the refresh token is traded |
-| `TESLA_MAX_CALLS_PER_HOUR` | `120` | Hard cap on Tesla calls in any hour |
-| `TESLA_MAX_CALLS_PER_MONTH` | `4000` | Hard cap per calendar month (UTC), kept across restarts |
+| `TESLA_MAX_CALLS_PER_HOUR` | `120` | Hard cap on Tesla calls per screen in any hour |
+| `TESLA_MAX_CALLS_PER_MONTH` | `4000` | Per screen and calendar month (UTC), kept across restarts |
+| `TESLA_MAX_CALLS_PER_ACCOUNT_MONTH`, `TESLA_MAX_CALLS_TOTAL_MONTH` | `8000`, `20000` | Per Tesla account, and for the whole server, per month |
 | `TESLA_CLIENT_SECRET`, `TESLA_REDIRECT_URI` | off | Fleet API phone sign-in (see above); blank = owner-API login |
 | `TRANSLATE_TARGET_LANG` | `zh-CN` | Target language of the optional lyric translation |
 | `REPORT_GITHUB_REPO`, `REPORT_GITHUB_TOKEN` | off | "Wrong lyrics" button files GitHub issues, see below |
@@ -195,11 +285,11 @@ Host-specific additions (for example an oauth2-proxy container) go into a
 
 ## Lyrics
 
-The lyrics service takes a Tesla token (see [Lyrics only](#lyrics-only-no-teslamate)), asks
+The lyrics service signs each screen in to its own Tesla account (see [Lyrics only](#lyrics-only-no-teslamate)), asks
 Tesla's Owner API (or Fleet API) for the car's media state, and matches time-coded lyrics.
 
 ```text
-/token page or .env ── Tesla token ──► lyrics ──► Tesla API (capped) ──► what is playing
+phone QR sign-in ── Tesla token ──► lyrics ──► Tesla API (capped) ──► what is playing
                                             ├──► lyric providers ──► timed lyrics
                                             ├──► iTunes catalog  ──► native titles
                                             └──► in-car page     ──► local clock, smooth scrolling
@@ -285,11 +375,11 @@ a summary every 30 s) are posted to `/__bili/report` and written to the containe
 
 | What | Where |
 | --- | --- |
-| Secrets (first Tesla tokens, token-page PIN, GitHub token) | `.env` (git-ignored) |
-| Current Tesla access and refresh token | `data/lyrics/tesla-token.json` (mode 0600) |
+| Secrets (GitHub token, Fleet client secret) | `.env` (git-ignored) |
+| Devices (cookie hash, chosen car, lyric offset, call counts) and, per Tesla account, its access and refresh token | `data/lyrics/hub.json` (mode 0600) |
 | bilibili login cookies | `data/bili/cookies.json` |
 | Last bilibili video and position | `data/bili/last.json` |
-| Global lyric offset, Musixmatch guest token, recently reported tracks | `data/lyrics/` |
+| Musixmatch guest token, recently reported tracks | `data/lyrics/` |
 | Per-song lyric source and offset | the car browser's `localStorage` |
 
 There is no analytics. Normal operation sends track metadata to the lyric providers and
@@ -324,8 +414,8 @@ tesla-hub 是给特斯拉车机浏览器用的几个页面，和 [TeslaMate](htt
 
 - **车机菜单**（`menu/`）：像手机桌面的启动页，有时钟、「继续观看」横幅，以及歌词、哔哩哔哩、
   TeslaMate、Grafana 几个图标。
-- **歌词**（`lyrics/`）：车里正在放的歌的同步歌词。不需要 TeslaMate：用手机扫码打开 /token 页（PIN 保护）粘贴 Tesla 令牌，
-  有 refresh token 时服务器自己续期；读取模式「歌尾 / 手动 / 实时」可省 API 次数。支持多个歌词源、日文假名注音、可选翻译；「微调」调单首歌，「歌词信息」里的「全局延迟」调所有歌；
+- **歌词**（`lyrics/`）：车里正在放的歌的同步歌词。不需要 TeslaMate：每块屏幕用手机扫码、输入屏幕上的 4 位代码、登录自己的 Tesla 账号并选车，
+  互不影响（两辆车、两个账号都可以），服务器自己续期令牌；读取模式「歌尾 / 手动 / 实时」可省 API 次数。支持多个歌词源、日文假名注音、可选翻译；「微调」调单首歌，「歌词信息」里的「全局延迟」调所有歌；
   可选的「歌词不对」按钮会自动提一个 GitHub issue（只含歌名、歌手、歌词源和时间偏移）。原来是单独的
   `teslamate-lyrics` 项目。
 - **B 站镜像**（`bili/`）：通过反向代理访问 B 站电脑版，并针对车机浏览器做了适配：中文界面、按约 800
@@ -343,7 +433,7 @@ tesla-hub 是给特斯拉车机浏览器用的几个页面，和 [TeslaMate](htt
 
 ```bash
 git clone https://github.com/lyp04/tesla-hub.git /opt/tesla-hub && cd /opt/tesla-hub
-cp .env.example .env && chmod 600 .env      # 填 TOKEN_PAGE_PIN、TESLA_VIN 等；令牌可在 /token 页用手机粘贴
+cp .env.example .env && chmod 600 .env      # 可选：调用上限、TESLA_ALLOWED_VINS、COOKIE_PATH 等；不需要 PIN，车机页面扫码登录
 sudo install -d -m 700 -o 10001 -g 10001 data/lyrics
 sudo install -d -m 700 -o 10002 -g 10002 data/bili
 docker compose up -d --build

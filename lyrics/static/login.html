@@ -5,51 +5,90 @@
 <title>Sign in</title>
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif}
-body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;box-sizing:border-box}
-img{background:#fff;border-radius:12px;padding:6px}
-.dim{opacity:.7;font-size:15px}
-code{font-size:22px;letter-spacing:.08em}
-details{margin-top:18px}
-input,button{font-size:16px;padding:10px;border-radius:8px}
+html,body{height:100%}
+body{margin:0;height:100dvh;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(4px,1.6vh,12px);text-align:center;padding:10px;box-sizing:border-box}
+#t{font-size:clamp(16px,3.4vh,22px);font-weight:600}
+img{background:#fff;border-radius:10px;padding:5px;width:min(220px,34vh);height:min(220px,34vh)}
+.dim{opacity:.75;font-size:clamp(13px,2.4vh,15px)}
+#code{font-size:clamp(15px,3vh,20px);letter-spacing:.06em}
+#msg{min-height:1.3em;font-weight:600}
+.row{display:flex;gap:8px;justify-content:center}
+input,button{font-size:18px;padding:9px 12px;border-radius:8px;max-width:60vw}
+[hidden]{display:none!important}
 </style></head>
 <body>
-<div id="t" style="font-size:20px"></div>
-<img id="qr" alt="QR" width="220" height="220" hidden>
+<div id="t"></div>
+<img id="qr" alt="QR" hidden>
 <div class="dim" id="code"></div>
-<div class="dim" id="msg"></div>
-<details><summary class="dim" id="alt"></summary>
-  <input id="pin" type="password" autocomplete="current-password"> <button id="go"></button>
-</details>
+<div class="dim" id="alt"></div>
+<div class="row" id="pinrow"><input id="pin" type="password" autocomplete="current-password" inputmode="text"> <button id="go"></button></div>
+<div id="msg"></div>
 <script>
 const $=id=>document.getElementById(id);
 const zh=/^zh/i.test(navigator.language||"");
-const S={t:["Scan with your phone to sign this screen in","用手机扫码，登录这块屏幕"],
+const S={car:["Scan with your phone to sign this screen in","用手机扫码，登录这块屏幕"],
+  phone:["Enter the PIN to continue","输入 PIN 继续"],
+  pair:["Enter the PIN to sign in the screen you scanned","输入 PIN，登录你扫码的屏幕"],
   alt:["Or type the PIN here","或在这里输入 PIN"],go:["OK","确定"],
-  off:["Set TOKEN_PAGE_PIN on the server first.","请先在服务器设置 TOKEN_PAGE_PIN。"],
+  off:["Closed: TOKEN_PAGE_PIN is not set on the server.","已关闭：服务器未设置 TOKEN_PAGE_PIN。"],
   bad:["Wrong PIN","PIN 错误"],many:["Too many tries, wait 15 minutes","尝试太多次，15 分钟后再试"],
-  wait:["Waiting for your phone…","等待手机确认…"],code:["Code","代码"]};
+  wait:["Waiting for your phone…","等待手机确认…"],code:["Code","代码"],
+  ok:["Done. Look at the screen.","完成，请看屏幕。"],
+  next:["Opening the Tesla sign-in…","正在打开 Tesla 登录…"],codeHelp:["Type this code on your phone after the PIN","输入 PIN 后，在手机上输入此代码"],gone:["This code expired. Show a new QR on the screen.","此代码已过期，请在屏幕上重新显示二维码。"]};
 const L=k=>S[k][zh?1:0];
-document.documentElement.lang=zh?"zh-CN":"en"; $("t").textContent=L("t"); $("alt").textContent=L("alt"); $("go").textContent=L("go");
-async function post(u,b){ const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); return [r,await r.json().catch(()=>({}))]; }
+document.documentElement.lang=zh?"zh-CN":"en"; $("go").textContent=L("go");
+const qs=new URLSearchParams(location.search), pair=qs.get("pair");
+const phone=/\/phone$/.test(location.pathname);
+async function post(u,b){ const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b||{})}); return [r,await r.json().catch(()=>({}))]; }
+function fail(d){ $("msg").textContent = d.error==="login_disabled" ? L("off") : d.error==="too_many_attempts" ? L("many") : d.error==="wrong_pin" ? L("bad") : "…"; }
+$("go").onclick=async()=>{
+  const [r,d]=await post("api/auth/login",{pin:$("pin").value,pair:pair||undefined});
+  if(!d.ok) return fail(d);
+  if(pair){ goOn(); } else location.reload();   // /phone?c=... and "/" come back to the same page
+};
+$("pin").onkeydown=e=>{ if(e.key==="Enter") $("go").click(); };
+async function goOn(){   // phone: continue into this screen's Tesla sign-in, no second QR or PIN
+  $("t").textContent=L("next"); $("pinrow").hidden=true; $("alt").textContent=""; $("msg").textContent="";
+  for(let i=0;i<20;i++){
+    const [r,d]=await post("api/auth/pair/info",{pid:pair});
+    if(d.state==="link") return location.assign(new URL("phone",location.href).href+"?c="+encodeURIComponent(pair));
+    if(d.state==="linked"||d.state==="gone") break;
+    await new Promise(r=>setTimeout(r,1500));
+  }
+  showDone();
+}
+function showDone(){ $("t").textContent=L("ok"); $("pinrow").hidden=true; $("alt").textContent=""; $("msg").textContent=""; }
 let timer=null;
-async function start(){
+async function car(){
   clearTimeout(timer);
-  const [r,d]=await post("api/auth/pair/start",{});
-  if(!d.ok){ $("msg").textContent = d.error==="token_page_disabled" ? L("off") : (d.error==="too_many_attempts" ? L("many") : "…"); return; }
-  const link=new URL("token",location.href).href+"?pair="+encodeURIComponent(d.pid);
-  $("qr").src="api/token/qr.svg?u="+encodeURIComponent(link); $("qr").hidden=false;
-  $("code").textContent=L("code")+": "+d.pid; $("msg").textContent=L("wait");
+  const [r,d]=await post("api/auth/pair/start");
+  if(!d.ok) return fail(d);
+  const link=new URL("login",location.href).href+"?pair="+encodeURIComponent(d.pid);
+  $("qr").src="api/auth/qr.svg?u="+encodeURIComponent(link); $("qr").hidden=false;
+  $("code").textContent=L("code")+": "+d.code+"  ("+L("codeHelp")+")"; $("msg").textContent=L("wait");
   const until=Date.now()+d.ttl*1000-5000;
   (async function poll(){
-    if(Date.now()>until) return start();
+    if(Date.now()>until) return car();
     try{ const [r2,d2]=await post("api/auth/pair/poll",{pid:d.pid,poll:d.poll});
-      if(d2.ok&&d2.approved) return location.reload();
-      if(!d2.ok) return start();
+      if(d2.ok&&d2.approved) return location.assign(new URL(".",location.href).href);
+      if(!d2.ok) return car();
     }catch(e){}
     timer=setTimeout(poll,2000);
   })();
 }
-$("go").onclick=async()=>{ const [r,d]=await post("api/auth/login",{pin:$("pin").value});
-  if(d.ok) return location.reload(); $("msg").textContent = d.error==="too_many_attempts"?L("many"):L("bad"); };
-start();
+(async function init(){
+  const st=await fetch("api/auth/status").then(r=>r.json()).catch(()=>({}));
+  if(st.ok&&!st.enabled){ $("t").textContent=L("off"); $("pinrow").hidden=true; return; }
+  if(pair){
+    if(st.authed){   // already signed in on this phone: approve without a PIN
+      const [r,d]=await post("api/auth/pair/approve",{pid:pair});
+      if(d.ok){ goOn(); return; }
+      $("t").textContent=L("gone"); $("pinrow").hidden=true; return;
+    }
+    $("t").textContent=L("pair"); return;
+  }
+  if(st.authed&&location.pathname.endsWith("/login")) return location.assign(new URL(".",location.href).href);
+  if(phone){ $("t").textContent=L("phone"); return; }
+  $("t").textContent=L("car"); $("alt").textContent=L("alt"); car();
+})();
 </script></body></html>

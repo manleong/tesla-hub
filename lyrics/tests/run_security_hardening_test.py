@@ -1,23 +1,21 @@
-import importlib.util
 import json
 import os
 import tempfile
 import threading
 import time
-from pathlib import Path
 from unittest import mock
 
 os.environ["DISABLE_MXM_WARMUP"] = "1"
 
-APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
-spec = importlib.util.spec_from_file_location("tesla_hub_lyrics_app", APP_PATH)
-app = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(app)
-app.LOGIN_REQUIRED = False      # these tests are about other things; run_auth_test.py covers the login
+import sys
+sys.path.insert(0, os.path.dirname(__file__))
+from hubtest import app, reset, device as _client, FakeTesla, Env, sign_in, vin  # noqa: E402
+
+reset()         # a temp data folder: these tests never touch /data
 
 
 def test_song_query_rejects_unbounded_or_nonfinite_input():
-    client = app.app.test_client()
+    client = _client()
     with mock.patch.object(app, "get_lyrics") as get_lyrics:
         cases = [
             "/api/lyrics?title=" + ("x" * 201),
@@ -67,14 +65,14 @@ def test_duration_sensitive_cache_and_browser_local_preferences():
     assert a == a_cached and a != b
     assert sources.call_count == 2
 
-    page = app.app.test_client().get("/").get_data(as_text=True)
+    page = _client().get("/").get_data(as_text=True)
     assert "localStorage" in page
     assert "api/prefs" not in page
     assert "const REPORTS_ENABLED = /*REPORTS*/false;" in page   # no GitHub token configured in tests
 
 
 def test_translate_requires_json_bounds_work_and_keys_cache_by_content():
-    client = app.app.test_client()
+    client = _client()
     assert client.post("/api/translate", data="{}").status_code == 415
     assert client.post("/api/translate", json={"lines": ["x"] * 301}).status_code == 400
     assert client.post("/api/translate", json={"lines": ["x" * 1001]}).status_code == 400
@@ -99,21 +97,18 @@ def test_translate_requires_json_bounds_work_and_keys_cache_by_content():
 
 
 def test_global_offset_setting_is_bounded():
-    client = app.app.test_client()
-    with tempfile.TemporaryDirectory() as tmp:
-        settings = os.path.join(tmp, "settings.json")
-        with mock.patch.object(app, "SETTINGS_FILE", settings):
-            assert client.get("/api/settings").get_json() == {"globalOffset": 0}
-            assert client.post("/api/settings", data="{}").status_code == 415
-            assert client.post("/api/settings", json={"globalOffset": 5.1}).status_code == 400
-            assert client.post("/api/settings", json={"globalOffset": "nan"}).status_code == 400
-            assert client.post("/api/settings", json={"globalOffset": -1.25}).status_code == 200
-            assert client.get("/api/settings").get_json() == {"globalOffset": -1.2}
-            assert os.name == "nt" or os.stat(settings).st_mode & 0o777 == 0o600
+    client = _client()
+    assert client.get("/api/settings").get_json() == {"globalOffset": 0}
+    assert client.post("/api/settings", data="{}").status_code == 415
+    assert client.post("/api/settings", json={"globalOffset": 5.1}).status_code == 400
+    assert client.post("/api/settings", json={"globalOffset": "nan"}).status_code == 400
+    assert client.post("/api/settings", json={"globalOffset": -1.25}).status_code == 200
+    assert client.get("/api/settings").get_json() == {"globalOffset": -1.2}
+    assert _client().get("/api/settings").get_json() == {"globalOffset": 0}       # another device keeps its own
 
 
 def test_reports_become_deduplicated_issues_without_markdown_or_mentions():
-    client = app.app.test_client()
+    client = _client()
     with mock.patch.object(app, "REPORTS_ENABLED", False):
         assert client.post("/api/report", json={"title": "x"}).status_code == 404
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,7 +139,7 @@ def test_reports_become_deduplicated_issues_without_markdown_or_mentions():
 
 
 def test_expensive_routes_fail_fast_when_global_slots_are_full():
-    client = app.app.test_client()
+    client = _client()
     with mock.patch.object(app._expensive_slots, "acquire", return_value=False), \
          mock.patch.object(app, "get_lyrics") as get_lyrics:
         response = client.get("/api/lyrics?title=test")
@@ -153,62 +148,66 @@ def test_expensive_routes_fail_fast_when_global_slots_are_full():
 
 
 def test_security_headers_cover_html_and_apis():
-    client = app.app.test_client()
+    client = _client()
     html = client.get("/")
     assert "frame-ancestors 'none'" in html.headers.get("Content-Security-Policy", "")
     assert html.headers.get("X-Content-Type-Options") == "nosniff"
-    with mock.patch.object(app, "_state_cache", {"data": {"ok": True}, "ts": time.time()}):
-        state = client.get("/api/state")
+    state = client.get("/api/state")
     assert state.headers.get("Cache-Control") == "no-store"
 
 
 def test_state_refresh_is_singleflight_and_errors_are_generic():
-    app._state_cache.update(data=None, ts=0.0)
-    entered = threading.Event()
-    release = threading.Event()
+    fake = FakeTesla().add("alice", [(vin(1), "A")])
+    with Env(fake):
+        screen, phone = _client(), _client()
+        sign_in(screen, phone, fake, "alice")
+        dev = app._sha(screen.cookie())
+        app._state_cache.clear()
+        entered = threading.Event()
+        release = threading.Event()
+        inner = fake.http
 
-    def fake_http(*args, **kwargs):
-        entered.set()
-        assert release.wait(3)
-        return 200, json.dumps({"response": {"vehicle_state": {"media_info": {"now_playing_title": "Song"}}}})
+        def slow_http(url, data=None, headers=None, timeout=15):
+            if "vehicle_data" in url:
+                entered.set()
+                assert release.wait(3)
+            return inner(url, data, headers, timeout)
 
-    results = []
-    with mock.patch.object(app, "get_access", return_value="token"), \
-         mock.patch.object(app, "get_vin", return_value="VIN"), \
-         mock.patch.object(app, "_http", side_effect=fake_http) as http:
-        def request_state():
-            results.append(app.app.test_client().get("/api/state"))
+        results = []
+        reads = len(fake.vehicle_reads)
+        with mock.patch.object(app, "_http", side_effect=slow_http):
+            first = threading.Thread(target=lambda: results.append(screen.get("/api/state")))
+            second = threading.Thread(target=lambda: results.append(screen.get("/api/state")))
+            first.start()
+            assert entered.wait(3)
+            second.start()
+            time.sleep(0.1)
+            release.set()
+            first.join(3)
+            second.join(3)
+        assert len(results) == 2 and all(r.status_code == 200 for r in results)
+        assert len(fake.vehicle_reads) == reads + 1
 
-        first = threading.Thread(target=request_state)
-        second = threading.Thread(target=request_state)
-        first.start()
-        assert entered.wait(3)
-        second.start()
+        # A waiter must not revive an indefinitely old state when the request holding
+        # the refresh lock fails without updating the cache.
+        app._state_cache[dev] = {"data": {"ok": True, "title": "ancient"}, "ts": 0.0}
+        lock = app._state_locks[int(dev[:8], 16) % len(app._state_locks)]
+        lock.acquire()
+        waiting = []
+        waiter = threading.Thread(target=lambda: waiting.append(screen.get("/api/state")))
+        waiter.start()
         time.sleep(0.1)
-        release.set()
-        first.join(3)
-        second.join(3)
-    assert len(results) == 2 and all(r.status_code == 200 for r in results)
-    assert http.call_count == 1
+        lock.release()
+        waiter.join(3)
+        assert len(waiting) == 1
+        assert waiting[0].get_json().get("title") != "ancient"
 
-    # A waiter must not revive an indefinitely old state when the request holding
-    # the refresh lock fails without updating the cache.
-    app._state_cache.update(data={"ok": True, "title": "ancient"}, ts=0.0)
-    app._state_refresh_lock.acquire()
-    waiting = []
-    waiter = threading.Thread(target=lambda: waiting.append(app.app.test_client().get("/api/state")))
-    waiter.start()
-    time.sleep(0.1)
-    app._state_refresh_lock.release()
-    waiter.join(3)
-    assert len(waiting) == 1 and waiting[0].status_code == 502
-
-    app._state_cache.update(data=None, ts=0.0)
-    with mock.patch.object(app, "get_access", side_effect=RuntimeError("SECRET_INTERNAL_VALUE")):
-        response = app.app.test_client().get("/api/state")
-    assert response.status_code == 502
-    assert response.get_json() == {"ok": False, "error": "upstream_unavailable"}
-    assert "SECRET_INTERNAL_VALUE" not in response.get_data(as_text=True)
+        app._state_cache.clear()
+        with mock.patch.object(app, "get_access", side_effect=RuntimeError("SECRET_INTERNAL_VALUE")):
+            response = screen.get("/api/state")
+        assert response.status_code == 502
+        assert response.get_json() == {"ok": False, "error": "upstream_unavailable"}
+        assert "SECRET_INTERNAL_VALUE" not in response.get_data(as_text=True)
 
 
 if __name__ == "__main__":

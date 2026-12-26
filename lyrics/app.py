@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Tesla "now playing" and synchronized-lyrics web page.
+"""Tesla "now playing" and synchronized-lyrics web page, for any number of cars at once.
 
-The app reads the current media state with a Tesla access token that comes from the
-environment, a token file, or the PIN-protected /token phone page (optionally kept
-fresh with a refresh token), and confidence-gates matches from several lyric
-providers. Tesla calls are counted and capped per hour. Per-song preferences stay in
-the browser; the global offset is stored on the server.
+Each browser is a device with its own cookie. A phone signs a device in to a Tesla account
+and picks the car; that account's token, the car and the call counters belong to that device
+only. The server reads the car's media state and confidence-gates matches from several lyric
+providers. Tesla calls are counted and capped per device, per account and in total. Per-song
+preferences stay in the browser; the global offset is stored per device on the server.
 """
 import base64
 import collections
@@ -49,22 +49,27 @@ def _env(name, default=""):
     return v if v not in (None, "") else default
 
 
-# Tesla API (Owner API or Fleet API host). Tokens: the token file (written by the
-# /token phone page or by a refresh) wins over the environment seed values.
+# Tesla API (Owner API or Fleet API host). Tokens are never configured here: each phone sign-in
+# stores its own account's tokens (see "Devices, accounts and the Tesla call budget").
 API_HOST = _env("TESLA_API_HOST", default="https://owner-api.teslamotors.com")
-FORCED_VIN = _env("TESLA_VIN").strip()
-ENV_ACCESS_TOKEN = _env("TESLA_ACCESS_TOKEN").strip()
-ENV_REFRESH_TOKEN = _env("TESLA_REFRESH_TOKEN").strip()
-# Refresh endpoint + client id: "ownerapi" on auth.tesla.com for tokens made by Tesla
-# Auth style apps; a Fleet API app uses fleet-auth.prd.vn.cloud.tesla.com and its own id.
+# Refresh endpoint + client id: "ownerapi" on auth.tesla.com for the owner-API login; a Fleet
+# API app uses fleet-auth.prd.vn.cloud.tesla.com and its own id.
 TESLA_TOKEN_URL = _env("TESLA_TOKEN_URL", default="https://auth.tesla.com/oauth2/v3/token")
 TESLA_CLIENT_ID = _env("TESLA_CLIENT_ID", default="ownerapi")
-# Hard cap on Tesla API calls in any rolling hour (vehicle_data and the car list).
+# Hard caps on Tesla API calls (vehicle_data and the car list). Per device: any rolling hour and the
+# calendar month (UTC). Per Tesla account: the month, however many devices share it. Whole server:
+# the month. Kept across restarts. Fleet API gives a $10 monthly credit = 5000 data calls at $0.002
+# (every status below 500 is billed, 408 included), so the defaults leave headroom.
 MAX_CALLS_PER_HOUR = int(_env("TESLA_MAX_CALLS_PER_HOUR", default="120"))
-# Hard cap per calendar month (UTC), kept across restarts. Fleet API gives a $10 monthly
-# credit = 5000 data calls at $0.002 (every status below 500 is billed, 408 included);
-# 4000 leaves headroom for the car list, rounding and a billing month that differs by hours.
 MAX_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_MONTH", default="4000"))
+MAX_ACCOUNT_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_PER_ACCOUNT_MONTH", default="8000"))
+MAX_TOTAL_CALLS_PER_MONTH = int(_env("TESLA_MAX_CALLS_TOTAL_MONTH", default="20000"))
+# Optional allowlist of VINs (comma or space separated). Empty = any car may be used.
+ALLOWED_VINS = frozenset(v.upper() for v in re.split(r"[,\s]+", _env("TESLA_ALLOWED_VINS")) if v)
+# A text file of allowed VINs (one per line, # comments), re-read whenever it changes, so the list can be
+# edited with no restart. When the file exists it is the whole list and TESLA_ALLOWED_VINS is ignored;
+# a file that exists but cannot be read allows no car at all. Missing file = TESLA_ALLOWED_VINS.
+ALLOWED_VINS_FILE = _env("ALLOWED_VINS_FILE", default="/config/allowed-cars.txt")
 # Phone sign-in. Default: the owner-API client ("ownerapi") with PKCE; the phone pastes
 # back the address Tesla's login ends on. With TESLA_CLIENT_SECRET + TESLA_REDIRECT_URI
 # (your own Fleet API app) Tesla redirects to this server and nothing is pasted.
@@ -73,20 +78,16 @@ TESLA_CLIENT_SECRET = _env("TESLA_CLIENT_SECRET").strip()
 TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI").strip()
 TESLA_SCOPE = _env("TESLA_SCOPE")
 OWNER_REDIRECT_URI = "https://auth.tesla.com/void/callback"
-# PIN for the /token page. Unset or shorter than 6 characters = the page is off.
-TOKEN_PAGE_PIN = _env("TOKEN_PAGE_PIN")
 
 # Runtime data files (live on the mounted /data volume).
-SETTINGS_FILE = _env("SETTINGS_FILE", default="/data/settings.json")
 REPORTED_FILE = _env("REPORTED_FILE", default="/data/reported.json")
-TOKEN_FILE = _env("TOKEN_FILE", default="/data/tesla-token.json")
-SESSIONS_FILE = _env("SESSIONS_FILE", default="/data/sessions.json")
-# Login for the page and every API (except /healthz). Off only when your own proxy already
-# logs people in. TRUST_PROXY=1: the server sits behind exactly one reverse proxy that sets
-# X-Forwarded-For / X-Forwarded-Proto (needed for per-address PIN limits and the Secure cookie).
-LOGIN_REQUIRED = _env("LYRICS_LOGIN", default="on").lower() not in ("off", "0", "false", "no")
+HUB_FILE = _env("HUB_FILE", default="/data/hub.json")        # devices, accounts, tokens, call counters
+# TRUST_PROXY=1: the server sits behind exactly one reverse proxy that sets X-Forwarded-For /
+# X-Forwarded-Proto (needed for per-address limits and the Secure cookie).
 TRUST_PROXY = _env("TRUST_PROXY", default="0").lower() in ("1", "true", "yes", "on")
-CALLS_FILE = _env("CALLS_FILE", default="/data/tesla-calls.json")
+# Path the device cookie is limited to. Behind a sub-path (/lyrics/) set it to that path, so the
+# cookie is not sent to the other apps on the same host.
+COOKIE_PATH = _env("COOKIE_PATH", default="/")
 
 # Optional: "wrong lyrics" reports become GitHub issues (see README). Unset = no report button.
 REPORT_GITHUB_REPO = _env("REPORT_GITHUB_REPO").strip()
@@ -190,6 +191,10 @@ class BoundedTTLCache:
         with self._lock:
             self._data.clear()
 
+    def pop(self, key):
+        with self._lock:
+            self._data.pop(key, None)
+
     def __len__(self):
         with self._lock:
             for key in list(self._data):
@@ -199,30 +204,15 @@ class BoundedTTLCache:
                     pass
             return len(self._data)
 
-_tok_lock = threading.Lock()
-_settings_lock = threading.Lock()
 _reports_lock = threading.Lock()
-_state_lock = threading.Lock()
-_state_refresh_lock = threading.Lock()
 _expensive_slots = threading.BoundedSemaphore(3)
 # Provider work outlives the HTTP request when a faster source wins. Keep both
 # running and queued work globally bounded so anonymous callers cannot create an
 # unbounded number of background threads/futures.
 _provider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="lyrics-provider")
 _provider_slots = threading.BoundedSemaphore(10)
-_calls_lock = threading.Lock()
-# shortcut: call counts live in memory and reset on restart; persist them if that matters.
-_calls = {"day": "", "today": 0, "recent": collections.deque(), "why": ""}
-_month = {"key": None, "used": 0}
-_refresh_state = {"last_try": 0.0}
-_pin_fails = {}          # client address -> deque of wrong-PIN times
-_vin_cache = {"vin": FORCED_VIN or None}
 _lyrics_cache = BoundedTTLCache(512, 24 * 3600)
 _candidate_usable_cache = BoundedTTLCache(2048, 6 * 3600)
-# Short-TTL cache for /api/state so bursts (scheduled poll + visibilitychange,
-# extra tabs, retries) collapse into one Owner API vehicle_data hit. The browser
-# already advances lyrics locally, so a couple seconds of staleness is invisible.
-_state_cache = {"data": None, "ts": 0.0}
 STATE_TTL = float(_env("STATE_TTL", default="2.0"))
 STATE_STALE_TTL = float(_env("STATE_STALE_TTL", default="30.0"))
 
@@ -344,52 +334,70 @@ def _limit_expensive(fn):
     return wrapped
 
 
-# ---------------- Tesla token + media ----------------
+# ---------------- Devices, accounts and the Tesla call budget ----------------
+# Every browser (a car screen, a phone) is a "device" with its own long-lived cookie; only a hash
+# of that cookie is stored. A device is bound to at most one Tesla account and one car. Tokens
+# belong to the ACCOUNT (identified by the `sub` claim of its access token), so two devices on one
+# account share one single-use refresh token instead of each keeping a copy. Nothing here is
+# global: a request only ever reaches the device record its own cookie names.
+# shortcut: all state is one JSON file (HUB_FILE) held in memory and rewritten whole on every change,
+# fine for a few hundred devices and exactly ONE gunicorn worker (as the Dockerfile runs); move to
+# sqlite before adding workers or going beyond that.
+DEVICE_COOKIE = "hub_device"
+DEVICE_DAYS = 400                  # browsers cap cookie life at about 400 days
+UNBOUND_DEVICE_DAYS = 7            # a device that never signed in is forgotten after this
+_hub_lock = threading.RLock()
+_hub = None                        # {"devices": {sha256(cookie): rec}, "accounts": {id: rec}, "total": {...}}
+_rt = {}                           # device -> in-memory hour/day counters (reset by a restart)
+_acct_try = {}                     # account -> time of the last refresh attempt
+_acct_locks = [threading.Lock() for _ in range(32)]
+_state_locks = [threading.Lock() for _ in range(64)]
+_state_cache = BoundedTTLCache(1024, 30.0)       # device -> {"data", "ts"}
+_cars_cache = BoundedTTLCache(1024, 60.0)        # device -> car list (one Tesla call per minute at most)
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{20,8192}")
+_VIN_RE = re.compile(r"[A-Z0-9]{17}")
 
 
-def _jwt_exp(token):
-    """Expiry (unix seconds) of a JWT access token, or None when it is not a JWT."""
+def _sha(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def _month_key():
+    return time.strftime("%Y-%m", time.gmtime())
+
+
+def _hub_state():
+    """The in-memory store, loaded from HUB_FILE on first use. Caller holds _hub_lock."""
+    global _hub
+    if _hub is None:
+        hub = {"devices": {}, "accounts": {}, "total": {"m": "", "used": 0}}
+        try:
+            with open(HUB_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            for key in hub:
+                if isinstance(data.get(key), dict):
+                    hub[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)} if key != "total" else data[key]
+        except Exception:
+            pass
+        _hub = hub
+        _purge_devices()
+    return _hub
+
+
+def _hub_save():
+    """Caller holds _hub_lock. A failed write is logged and retried by the next change; the
+    in-memory copy stays authoritative, so no live token is lost before a restart."""
     try:
-        payload = token.split(".")[1]
-        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        exp = data.get("exp")
-        return float(exp) if isinstance(exp, (int, float)) else None
+        _atomic_write_json(HUB_FILE, _hub)
     except Exception:
-        return None
+        app.logger.error("hub state not saved")
 
 
-def _load_tokens():
-    if _unsaved:
-        return {"access": _unsaved["access"], "refresh": _unsaved["refresh"], "vin": "", "updated": 0}
-    try:
-        with open(TOKEN_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and (data.get("access") or data.get("refresh")):
-            return {"access": data.get("access") or "", "refresh": data.get("refresh") or "",
-                    "vin": data.get("vin") or "", "updated": data.get("updated") or 0}
-    except Exception:
-        pass
-    return {"access": ENV_ACCESS_TOKEN, "refresh": ENV_REFRESH_TOKEN, "vin": "", "updated": 0}
-
-
-_KEEP = object()
-
-
-def _save_tokens(access, refresh, vin=_KEEP):
-    """Write the token file. The chosen vehicle is kept unless `vin` is given."""
-    if vin is _KEEP:
-        vin = _load_tokens()["vin"]
-    _atomic_write_json(TOKEN_FILE, {"access": access or "", "refresh": refresh or "",
-                                    "vin": vin or "", "updated": time.time()})
-    _unsaved.clear()
-
-
-def _token_store_writable():
-    """True when a file can be created and replaced next to TOKEN_FILE. Checked before a
-    refresh: Tesla's refresh token is single use, so if the new one could not be saved it
-    would be lost and the car signed out."""
-    directory = os.path.dirname(TOKEN_FILE) or "."
+def _hub_writable():
+    """True when a file can be created and replaced next to HUB_FILE. Checked before a refresh:
+    Tesla's refresh token is single use, so if the new one could not be saved it would be lost
+    by the next restart and the car signed out."""
+    directory = os.path.dirname(HUB_FILE) or "."
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".probe.", dir=directory)
@@ -404,208 +412,494 @@ def _token_store_writable():
         return False
 
 
-_unsaved = {}       # tokens Tesla issued that the file refused: kept in memory, saved again at the next write
+def _bound_accounts(hub):
+    return {d.get("acct") for d in hub["devices"].values() if d.get("acct")}
 
 
-def _refresh_access(refresh):
-    """Trade the refresh token for a new pair. Tesla refresh tokens may be single use,
-    so the token file is proven writable first, and the new pair is written before it is used.
-    Caller holds _tok_lock."""
-    if not _token_store_writable():
-        app.logger.error("token file not writable: refresh skipped so the single-use refresh token is not lost")
-        raise RuntimeError("token_store_unwritable")
-    _refresh_state["last_try"] = time.time()
+def _drop_account(hub, acct):
+    hub["accounts"].pop(acct, None)
+    _acct_try.pop(acct, None)
+
+
+def _purge_devices():
+    """Forget devices not seen for a long time. Caller holds _hub_lock."""
+    hub, now = _hub, time.time()
+    for h, d in list(hub["devices"].items()):
+        idle = now - d.get("seen", 0)
+        if idle > DEVICE_DAYS * 86400 or (not d.get("acct") and idle > UNBOUND_DEVICE_DAYS * 86400):
+            del hub["devices"][h]
+            _rt.pop(h, None)
+    used = _bound_accounts(hub)
+    for a in [a for a in hub["accounts"] if a not in used and now - hub["accounts"][a].get("updated", 0) > 3600]:
+        _drop_account(hub, a)
+
+
+def _device_new():
+    """(cookie value, device id), or None when the server holds the most devices it allows.
+    Never evicts a device that is signed in; unsigned ones go oldest first."""
+    token = secrets.token_urlsafe(32)
+    with _hub_lock:
+        hub = _hub_state()
+        _purge_devices()
+        if len(hub["devices"]) >= MAX_DEVICES:
+            idle = [h for h, d in hub["devices"].items() if not d.get("acct")]
+            if not idle:
+                return None
+            old = min(idle, key=lambda h: hub["devices"][h].get("seen", 0))
+            del hub["devices"][old]
+            _rt.pop(old, None)
+        now = time.time()
+        dev = _sha(token)
+        hub["devices"][dev] = {"created": now, "seen": now, "acct": "", "vin": "", "car": "",
+                               "offset": 0, "m": "", "used": 0}
+        _hub_save()
+    return token, dev
+
+
+def _device_from_cookie():
+    """The device id for this request's cookie, or None. Sets g.cookie_token when the cookie
+    should be re-issued (it is renewed about once a day, so active devices never expire)."""
+    token = request.cookies.get(DEVICE_COOKIE, "")
+    if not token or len(token) > 200:
+        return None
+    dev = _sha(token)
+    with _hub_lock:
+        d = _hub_state()["devices"].get(dev)
+        if d is None or time.time() - d.get("seen", 0) > DEVICE_DAYS * 86400:
+            return None
+        if time.time() - d.get("seen", 0) > 86400:
+            d["seen"] = time.time()
+            _hub_save()
+            g.cookie_token = token
+    return dev
+
+
+def _device(dev):
+    """A copy of the device record, or None."""
+    with _hub_lock:
+        d = _hub_state()["devices"].get(dev)
+        return dict(d) if d else None
+
+
+def _account_id(access):
+    """Stable id of the Tesla account behind an access token (its JWT `sub`); a random id
+    when the token carries none, so such a login is never shared with another device."""
+    try:
+        payload = access.split(".")[1]
+        sub = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("sub")
+        if isinstance(sub, (str, int)) and str(sub):
+            return "a" + _sha("tesla-sub:" + str(sub))[:24]
+    except Exception:
+        pass
+    return "r" + secrets.token_hex(12)
+
+
+def _jwt_exp(token):
+    """Expiry (unix seconds) of a JWT access token, or None when it is not a JWT."""
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        exp = data.get("exp")
+        return float(exp) if isinstance(exp, (int, float)) else None
+    except Exception:
+        return None
+
+
+def _account_store(acct, access, refresh):
+    """Create or update an account's tokens (an update replaces the pair every device on it uses)."""
+    with _hub_lock:
+        hub = _hub_state()
+        if acct not in hub["accounts"]:
+            _purge_devices()
+            if len(hub["accounts"]) >= MAX_ACCOUNTS:
+                raise RuntimeError("server_full")
+            hub["accounts"][acct] = {"created": time.time(), "m": "", "used": 0}
+        hub["accounts"][acct].update(access=access, refresh=refresh, updated=time.time())
+        _hub_save()
+
+
+def _account_tokens(acct):
+    with _hub_lock:
+        a = _hub_state()["accounts"].get(acct)
+        return (a.get("access") or "", a.get("refresh") or "") if a else None
+
+
+def _acct_lock(acct):
+    return _acct_locks[int(_sha(acct)[:8], 16) % len(_acct_locks)]
+
+
+def _refresh_grant(refresh):
+    """(access, refresh) Tesla issues for a refresh token. Raises on failure."""
     form = {"grant_type": "refresh_token", "client_id": TESLA_CLIENT_ID, "refresh_token": refresh}
     if TESLA_CLIENT_ID == "ownerapi":
         form["scope"] = "openid email offline_access"
-    body = urllib.parse.urlencode(form).encode()
-    _, txt = _http(TESLA_TOKEN_URL, data=body,
+    _, txt = _http(TESLA_TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
                    headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=15)
     data = json.loads(txt)
     access = data.get("access_token") or ""
     if not _TOKEN_RE.fullmatch(access):
         raise RuntimeError("refresh returned no access token")
-    new_refresh = data.get("refresh_token") or refresh
-    try:
-        _save_tokens(access, new_refresh)
-    except Exception:
-        _unsaved.update(access=access, refresh=new_refresh)     # never lose the new single-use token
-        app.logger.error("new tokens could not be saved; kept in memory")
+    return access, data.get("refresh_token") or refresh
+
+
+def _refresh_access(acct, refresh):
+    """Trade the refresh token for a new pair and store it before anything uses it. Tesla
+    refresh tokens may be single use. Caller holds the account lock, so two devices on one
+    account never refresh at the same time."""
+    if not _hub_writable():
+        app.logger.error("hub file not writable: refresh skipped so the single-use refresh token is not lost")
+        raise RuntimeError("token_store_unwritable")
+    _acct_try[acct] = time.time()
+    access, new_refresh = _refresh_grant(refresh)
+    _account_store(acct, access, new_refresh)
     return access
 
 
-def get_access(force_refresh=False):
-    """Current access token; refreshes it when a refresh token is known and the access
-    token is missing, expires within 5 minutes, or was just rejected (force_refresh)."""
-    with _tok_lock:
-        tok = _load_tokens()
-        access, refresh = tok["access"], tok["refresh"]
+def get_access(acct, rejected=None):
+    """Current access token of an account. Refreshes when it is missing, expires within 5 minutes,
+    or is `rejected` (Tesla answered 401 to exactly that token; if another device already
+    renewed it, the new one is returned without a second refresh)."""
+    with _acct_lock(acct):
+        tok = _account_tokens(acct)
+        if tok is None:
+            raise RuntimeError("login_required")
+        access, refresh = tok
         exp = _jwt_exp(access) if access else None
-        stale = not access or (exp is not None and exp - time.time() < 300)
+        stale = not access or (exp is not None and exp - time.time() < 300) or (rejected and access == rejected)
         # At most one refresh attempt a minute, so a dead refresh token is not hammered.
-        if refresh and (stale or force_refresh) and time.time() - _refresh_state["last_try"] > 60:
+        if refresh and stale and time.time() - _acct_try.get(acct, 0.0) > 60:
             try:
-                access = _refresh_access(refresh)
+                access = _refresh_access(acct, refresh)
             except Exception as e:
-                app.logger.error("token refresh failed")   # keep a still-valid pasted token
+                app.logger.error("token refresh failed")
                 if not access or (exp is not None and exp <= time.time()):
                     if isinstance(e, urllib.error.HTTPError) and e.code in (400, 401, 403):
-                        raise RuntimeError("login_required")   # refresh token dead: sign in again
+                        raise RuntimeError("login_required")       # refresh token dead: sign in again
                     raise
         if not access:
             raise RuntimeError("no Tesla access token")
         return access
 
 
-def _month_used_locked():
-    """Calls made this UTC month. Loaded from CALLS_FILE on first use and again when the
-    month changes, so a restart does not hand out a fresh allowance. Caller holds _calls_lock."""
-    key = time.strftime("%Y-%m", time.gmtime())
-    if _month["key"] != key:
-        used = 0
-        try:
-            with open(CALLS_FILE, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict) and data.get("month") == key and isinstance(data.get("used"), int):
-                used = max(0, data["used"])
-        except Exception:
-            pass
-        _month.update(key=key, used=used)
-    return _month["used"]
-
-
-def _take_call():
-    """Claim one Tesla API call under the hour and month caps. False = a cap is reached
-    (_calls["why"] says which). Every call counts, answered or not: Tesla bills every
-    status below 500. The month counter is saved before the call is made."""
-    with _calls_lock:
-        now = time.time()
-        day = time.strftime("%Y-%m-%d")
-        if _calls["day"] != day:
-            _calls.update(day=day, today=0)
-        recent = _calls["recent"]
-        while recent and now - recent[0] >= 3600:
-            recent.popleft()
-        used = _month_used_locked()
-        if used >= MAX_CALLS_PER_MONTH:
-            _calls["why"] = "month_cap"
-            return False
-        if len(recent) >= MAX_CALLS_PER_HOUR:
-            _calls["why"] = "call_cap"
-            return False
-        recent.append(now)
-        _calls["today"] += 1
-        _month["used"] = used + 1
-        try:
-            _atomic_write_json(CALLS_FILE, {"month": _month["key"], "used": _month["used"]})
-        except Exception:
-            app.logger.error("call counter not saved")   # still counted in memory
-        return True
-
-
-def _call_stats():
-    with _calls_lock:
-        now = time.time()
-        today = _calls["today"] if _calls["day"] == time.strftime("%Y-%m-%d") else 0
-        hour = sum(1 for t in _calls["recent"] if now - t < 3600)
-        used = _month_used_locked()
-        return {"today": today, "hour": hour, "cap": MAX_CALLS_PER_HOUR,
-                "month": used, "month_cap": MAX_CALLS_PER_MONTH,
-                "month_left": max(0, MAX_CALLS_PER_MONTH - used)}
-
-
+# ---- call budget: per device (hour, month), per account (month), whole server (month) ----
 class CallCapReached(Exception):
     def __init__(self, why="call_cap"):
         super().__init__(why)
         self.why = why
 
 
-def _tesla_get(path, access):
-    if not _take_call():
-        raise CallCapReached(_calls.get("why", "call_cap"))
+def _take_call(dev, acct):
+    """Claim one Tesla API call. Returns "" or the reason it was refused ("call_cap" = this
+    device's hour, "month_cap" = the device's, the account's or the server's month). Every call
+    counts, answered or not: Tesla bills every status below 500. Saved before the call is made."""
+    with _hub_lock:
+        hub = _hub_state()
+        d, a, total = hub["devices"].get(dev), hub["accounts"].get(acct), hub["total"]
+        if d is None or a is None:
+            return "not_signed_in"
+        mk = _month_key()
+        for rec in (d, a, total):
+            if rec.get("m") != mk:
+                rec["m"], rec["used"] = mk, 0
+        if d["used"] >= MAX_CALLS_PER_MONTH or a["used"] >= MAX_ACCOUNT_CALLS_PER_MONTH \
+                or total["used"] >= MAX_TOTAL_CALLS_PER_MONTH:
+            return "month_cap"
+        now, day = time.time(), time.strftime("%Y-%m-%d")
+        rt = _rt.setdefault(dev, {"recent": collections.deque(), "day": "", "today": 0})
+        while rt["recent"] and now - rt["recent"][0] >= 3600:
+            rt["recent"].popleft()
+        if len(rt["recent"]) >= MAX_CALLS_PER_HOUR:
+            return "call_cap"
+        if rt["day"] != day:
+            rt.update(day=day, today=0)
+        rt["recent"].append(now)
+        rt["today"] += 1
+        d["used"] += 1
+        a["used"] += 1
+        total["used"] += 1
+        _hub_save()
+        return ""
+
+
+def _call_stats(dev):
+    """Counters for one device. month/month_cap are the device's own; month_left is what is left
+    under the tightest of the device, account and server caps."""
+    with _hub_lock:
+        hub = _hub_state()
+        d = hub["devices"].get(dev) or {}
+        a = hub["accounts"].get(d.get("acct")) or {}
+        mk = _month_key()
+        used = lambda rec: rec.get("used", 0) if rec.get("m") == mk else 0
+        left = min(MAX_CALLS_PER_MONTH - used(d), MAX_TOTAL_CALLS_PER_MONTH - used(hub["total"]),
+                   (MAX_ACCOUNT_CALLS_PER_MONTH - used(a)) if a else MAX_ACCOUNT_CALLS_PER_MONTH)
+        rt = _rt.get(dev)
+        now, day = time.time(), time.strftime("%Y-%m-%d")
+        return {"today": rt["today"] if rt and rt["day"] == day else 0,
+                "hour": sum(1 for t in rt["recent"] if now - t < 3600) if rt else 0,
+                "cap": MAX_CALLS_PER_HOUR, "month": used(d), "month_cap": MAX_CALLS_PER_MONTH,
+                "month_left": max(0, left)}
+
+
+def _tesla_get(path, access, dev, acct):
+    why = _take_call(dev, acct)
+    if why:
+        raise CallCapReached(why)
     return _http(API_HOST + path, headers={"Authorization": "Bearer " + access})
+
+
+def _acct_get(dev, acct, path):
+    """GET a Tesla API path as this device's account; one retry with a renewed token after a 401."""
+    access = get_access(acct)
+    try:
+        return _tesla_get(path, access, dev, acct)
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        fresh = get_access(acct, rejected=access)
+        if fresh == access:
+            raise
+        return _tesla_get(path, fresh, dev, acct)
 
 
 @app.route("/api/usage")
 def api_usage():
-    """Tesla call counters. Costs no Tesla call."""
-    return jsonify({"ok": True, "calls": _call_stats()})
+    """Tesla call counters of this device. Costs no Tesla call."""
+    return jsonify({"ok": True, "calls": _call_stats(g.device)})
 
 
-def get_vin(access):
-    chosen = _load_tokens()["vin"]       # picked on the phone page; wins over the env VIN
-    if chosen:
-        return chosen
-    if _vin_cache["vin"]:
-        return _vin_cache["vin"]
-    _, txt = _tesla_get("/api/1/vehicles", access)
-    arr = json.loads(txt).get("response") or []
-    if arr:
-        _vin_cache["vin"] = arr[0]["vin"]
-    return _vin_cache["vin"]
+# ---- cars ----
+_allow = {"sig": None, "vins": None, "failed": 0.0}
+_allow_lock = threading.Lock()
 
 
-def _store_state(data):
-    with _state_lock:
-        _state_cache["data"] = data
-        _state_cache["ts"] = time.time()
+def _allow_closed(why):
+    """No car is allowed (the list file exists but is unusable). Logged at most once a minute."""
+    with _allow_lock:
+        _allow["sig"] = _allow["vins"] = None
+        if time.time() - _allow["failed"] > 60:
+            _allow["failed"] = time.time()
+            app.logger.error("allowed-cars file %s: %s; NO car is allowed until it can be read", ALLOWED_VINS_FILE, why)
+    return frozenset()
+
+
+def _allowed_vins():
+    """None = any car may be used; else the VINs allowed right now. Checked on every use, so editing
+    the file takes effect at once and also stops screens already signed in with a removed car."""
+    path = ALLOWED_VINS_FILE
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return ALLOWED_VINS or None
+    except OSError as e:
+        return _allow_closed("cannot be reached (%s)" % type(e).__name__)
+    sig = (st.st_mtime_ns, st.st_size)
+    with _allow_lock:
+        if _allow["sig"] == sig and _allow["vins"] is not None:
+            return _allow["vins"]
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read(65536)
+    except (OSError, UnicodeDecodeError) as e:
+        return _allow_closed("cannot be read (%s)" % type(e).__name__)
+    vins, bad = set(), 0
+    for line in text.splitlines():
+        for tok in re.split(r"[,\s]+", line.split("#", 1)[0].strip().upper()):
+            if tok and _VIN_RE.fullmatch(tok):
+                vins.add(tok)
+            elif tok:
+                bad += 1
+    with _allow_lock:
+        _allow.update(sig=sig, vins=frozenset(vins), failed=0.0)
+    app.logger.warning("allowed-cars file loaded: %d car(s)%s", len(vins), (", %d entries ignored (not a VIN)" % bad) if bad else "")
+    if not vins:
+        app.logger.warning("allowed-cars file %s lists no car: NO car is allowed", path)
+    return frozenset(vins)
+
+
+def _vin_allowed(vin):
+    allowed = _allowed_vins()
+    return allowed is None or vin in allowed
+
+
+def _parse_cars(txt):
+    """([{id, name, tail}], hidden): the cars in a Tesla vehicle list that the allowlist lets through,
+    and how many it hid."""
+    allowed = _allowed_vins()
+    cars, hidden = [], 0
+    for v in (json.loads(txt).get("response") or []):
+        vin = str(v.get("vin") or "").upper() if isinstance(v, dict) else ""
+        if not _VIN_RE.fullmatch(vin):
+            continue
+        if allowed is not None and vin not in allowed:
+            hidden += 1
+            continue
+        cars.append({"id": vin, "name": str(v.get("display_name") or "Tesla")[:40], "tail": vin[-4:]})
+    return cars, hidden
+
+
+def _fetch_cars(dev, acct):
+    """(cars, hidden) of the account. One Tesla call."""
+    _, txt = _acct_get(dev, acct, "/api/1/vehicles")
+    return _parse_cars(txt)
+
+
+def _bind(dev, acct, car):
+    """Bind the device to the account and car; False when the device or account no longer exists.
+    An account keeps at most MAX_DEVICES_PER_ACCOUNT devices: the one unused longest is signed out."""
+    with _hub_lock:
+        hub = _hub_state()
+        d = hub["devices"].get(dev)
+        if d is None or acct not in hub["accounts"]:
+            return False
+        before = d.get("acct")
+        d.update(acct=acct, vin=car["id"], car=car["name"])
+        mine = [h for h, x in hub["devices"].items() if x.get("acct") == acct and h != dev]
+        while len(mine) >= MAX_DEVICES_PER_ACCOUNT:
+            old = min(mine, key=lambda h: hub["devices"][h].get("seen", 0))
+            hub["devices"][old].update(acct="", vin="", car="")
+            mine.remove(old)
+            _state_cache.pop(old)
+        if before and before != acct and before not in _bound_accounts(hub):
+            _drop_account(hub, before)
+        _hub_save()
+    _state_cache.pop(dev)
+    return True
+
+
+def _unbind(dev):
+    with _hub_lock:
+        hub = _hub_state()
+        d = hub["devices"].get(dev)
+        if d is None:
+            return
+        acct = d.get("acct")
+        d.update(acct="", vin="", car="")
+        if acct and acct not in _bound_accounts(hub):
+            _drop_account(hub, acct)               # the last device left: the tokens go with it
+        _hub_save()
+    _state_cache.pop(dev)
+    _cars_cache.pop(dev)
+
+
+def _me(dev):
+    d = _device(dev) or {}
+    return {"signed_in": bool(d.get("acct")), "has_car": bool(d.get("vin")), "car": d.get("car") or "",
+            "tail": (d.get("vin") or "")[-4:]}
+
+
+@app.route("/api/me")
+def api_me():
+    return jsonify({"ok": True, **_me(g.device)})
+
+
+@app.route("/api/signout", methods=["POST"])
+def api_signout():
+    _, err = _json_body()
+    if err:
+        return err
+    _unbind(g.device)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/cars")
+def api_cars():
+    """The signed-in account's cars, to switch this screen to another one (one Tesla call a minute)."""
+    dev = g.device
+    d = _device(dev)
+    if not d or not d.get("acct"):
+        return jsonify({"ok": False, "error": "not_signed_in"}), 401
+    cars = _cars_cache.get(dev)
+    if cars is None:
+        try:
+            cars, hidden = _fetch_cars(dev, d["acct"])
+        except CallCapReached as cap:
+            return jsonify({"ok": False, "error": cap.why}), 429
+        except Exception as e:
+            if str(e) in ("login_required", "no Tesla access token") or (
+                    isinstance(e, urllib.error.HTTPError) and e.code == 401):
+                return jsonify({"ok": False, "error": "not_signed_in"}), 401
+            app.logger.error("vehicle list failed: %s", type(e).__name__)
+            return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+        if not cars:
+            return jsonify({"ok": False, "error": "not_allowed" if hidden else "no_vehicle"}), 404
+        _cars_cache[dev] = cars
+    return jsonify({"ok": True, "cars": cars, "current": d.get("vin") or ""})
+
+
+@app.route("/api/car", methods=["POST"])
+def api_car():
+    body, err = _json_body()
+    if err:
+        return err
+    dev = g.device
+    d = _device(dev)
+    cars = _cars_cache.get(dev)
+    if not d or not d.get("acct"):
+        return jsonify({"ok": False, "error": "not_signed_in"}), 401
+    car = next((c for c in (cars or []) if c["id"] == body.get("id")), None)
+    if car is None:                       # only a car /api/cars just listed for THIS device can be chosen
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    if not _vin_allowed(car["id"]):
+        return jsonify({"ok": False, "error": "not_allowed"}), 403
+    if not _bind(dev, d["acct"], car):
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    return jsonify({"ok": True, "chosen": car["name"]})
+
+
+def _store_state(dev, data):
+    _state_cache[dev] = {"data": data, "ts": time.time()}
     return data
 
 
-def _state_reply(data, status=200, **extra):
-    """State answers carry the Tesla call counter; errors stay a bare {ok, error}."""
+def _state_reply(dev, data, status=200, **extra):
+    """State answers carry the Tesla call counters; errors stay a bare {ok, error}."""
     if not data.get("ok"):
         return jsonify(data), status
-    return jsonify({**data, **extra, "calls": _call_stats()}), status
+    return jsonify({**data, **extra, "calls": _call_stats(dev)}), status
 
 
 @app.route("/api/state")
 def api_state():
+    dev = g.device
+    d = _device(dev) or {}
+    acct, vin = d.get("acct"), d.get("vin")
+    # A device that is not signed in (a car is chosen at the moment it signs in) is answered here: no Tesla call, no refresh.
+    if not acct or not vin or _account_tokens(acct) is None:
+        return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
+    if not _vin_allowed(vin):                 # a car removed from the list stops here, with no Tesla call
+        return _state_reply(dev, {"ok": False, "error": "not_allowed"})
     now = time.time()
-    with _state_lock:
-        cached = _state_cache["data"]
-        age = now - _state_cache["ts"]
+    hit = _state_cache.get(dev)
+    cached, age = (hit["data"], now - hit["ts"]) if hit else (None, 0.0)
     if cached is not None and age < STATE_TTL:
-        return _state_reply(cached)
+        return _state_reply(dev, cached)
 
-    # Only one request performs the Tesla API refresh. Other tabs receive a
-    # recent stale value, or wait on a cold start and reuse the completed result.
-    acquired = _state_refresh_lock.acquire(blocking=False)
-    if not acquired:
+    # Only one request per device performs the Tesla API read. Other tabs receive a recent stale
+    # value, or wait on a cold start and reuse the completed result.
+    lock = _state_locks[int(dev[:8], 16) % len(_state_locks)]
+    if not lock.acquire(blocking=False):
         if cached is not None and age < STATE_STALE_TTL:
-            return _state_reply(cached)
-        with _state_refresh_lock:
+            return _state_reply(dev, cached)
+        with lock:
             pass
-        with _state_lock:
-            cached = _state_cache["data"]
-            age = time.time() - _state_cache["ts"]
-        if cached is not None and age < STATE_STALE_TTL:
-            return _state_reply(cached)
-        return _state_reply({"ok": False, "error": "upstream_unavailable"}, 502)
+        hit = _state_cache.get(dev)
+        if hit is not None and time.time() - hit["ts"] < STATE_STALE_TTL:
+            return _state_reply(dev, hit["data"])
+        return _state_reply(dev, {"ok": False, "error": "upstream_unavailable"}, 502)
 
     try:
-        access = get_access()
-        vin = get_vin(access)
-        if not vin:
-            return _state_reply({"ok": False, "error": "no_vehicle"})
         path = f"/api/1/vehicles/{vin}/vehicle_data?endpoints=" + urllib.parse.quote("vehicle_state")
         try:
-            try:
-                _, txt = _tesla_get(path, access)
-            except urllib.error.HTTPError as e:
-                if e.code != 401 or not _load_tokens()["refresh"]:
-                    raise
-                _, txt = _tesla_get(path, get_access(force_refresh=True))   # one retry after a refresh
+            _, txt = _acct_get(dev, acct, path)
         except urllib.error.HTTPError as e:
             if e.code in (408, 405):  # asleep / unavailable
-                return _state_reply(_store_state({"ok": True, "online": False}))
+                return _state_reply(dev, _store_state(dev, {"ok": True, "online": False}))
             if e.code == 401:
-                return _state_reply({"ok": False, "error": "not_signed_in",
-                                     "updated": _load_tokens()["updated"]})
+                return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
             raise
         vs = (json.loads(txt).get("response") or {}).get("vehicle_state") or {}
         mi = vs.get("media_info") or {}
-        return _state_reply(_store_state({
+        return _state_reply(dev, _store_state(dev, {
             "ok": True, "online": True,
             "playing": (mi.get("media_playback_status") == "Playing"),
             "status": mi.get("media_playback_status"),
@@ -619,154 +913,43 @@ def api_state():
         }))
     except CallCapReached as cap:
         if cached is not None:
-            return _state_reply(cached, capped=True, cap_reason=cap.why)
-        return _state_reply({"ok": False, "error": cap.why}, 429)
+            return _state_reply(dev, cached, capped=True, cap_reason=cap.why)
+        return _state_reply(dev, {"ok": False, "error": cap.why}, 429)
     except Exception as e:
         if str(e) == "token_store_unwritable":
-            return _state_reply({"ok": False, "error": "token_store_unwritable"}, 503)
+            return _state_reply(dev, {"ok": False, "error": "token_store_unwritable"}, 503)
         if str(e) in ("login_required", "no Tesla access token"):
-            return _state_reply({"ok": False, "error": "not_signed_in", "updated": _load_tokens()["updated"]})
+            return _state_reply(dev, {"ok": False, "error": "not_signed_in"})
         app.logger.error("state refresh failed: %s", type(e).__name__)   # never the token
         if cached is not None and age < STATE_STALE_TTL:
-            return _state_reply(cached)
-        return _state_reply({"ok": False, "error": "upstream_unavailable"}, 502)
+            return _state_reply(dev, cached)
+        return _state_reply(dev, {"ok": False, "error": "upstream_unavailable"}, 502)
     finally:
-        _state_refresh_lock.release()
+        lock.release()
 
 
-# ---------------- Phone page: paste a new token (PIN protected) ----------------
-PIN_FAIL_LIMIT = 5            # wrong PINs tolerated per PIN_FAIL_WINDOW, for all callers together
-PIN_FAIL_WINDOW = 15 * 60
+# ---------------- Who is asking: the device cookie ----------------
+# Everything except the pages and routes in OPEN_PATHS needs the `hub_device` cookie, which the
+# server hands out to any browser that loads "/". It identifies a device, not a person, and it
+# carries no right on its own: it only reaches that device's own record.
+MAX_DEVICES = int(_env("MAX_DEVICES", default="300"))
+MAX_ACCOUNTS = int(_env("MAX_ACCOUNTS", default="100"))
+MAX_DEVICES_PER_ACCOUNT = int(_env("MAX_DEVICES_PER_ACCOUNT", default="8"))
+DEVICE_STARTS_PER_HOUR = 60            # new devices one client address may create
+LINK_STARTS_PER_HOUR = 30              # QR codes one client address may start
+CONFIRMS_PER_HOUR = 30                 # Tesla sign-ins one client address may start from a phone
+CONFIRM_FAILS = 10                     # wrong confirm codes one client address may enter per 15 minutes
 
-
-def _token_page_enabled():
-    return len(TOKEN_PAGE_PIN) >= 6
-
-
-def _token_status():
-    tok = _load_tokens()
-    return {"configured": bool(tok["access"] or tok["refresh"]),
-            "expires_at": _jwt_exp(tok["access"]) if tok["access"] else None,
-            "has_refresh": bool(tok["refresh"]),
-            "vehicle": bool(tok["vin"] or FORCED_VIN), "updated": tok["updated"],
-            "store_writable": _token_store_writable()}
-
-
-def _json_body_with_pin(check_pin=True):
-    """(body, None) for a JSON object from someone allowed in, else (None, error response).
-    Allowed = a signed-in session, or the right PIN. Wrong PINs are counted per client address
-    (PIN_FAIL_LIMIT per PIN_FAIL_WINDOW), so a stranger locks only himself out, and a session
-    never needs the PIN. A right PIN also starts a session (the cookie)."""
-    if not _token_page_enabled():
-        return None, (jsonify({"ok": False, "error": "token_page_disabled"}), 404)
-    if not request.is_json:
-        return None, (jsonify({"ok": False, "error": "json_required"}), 415)
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        return None, (jsonify({"ok": False, "error": "invalid_input"}), 400)
-    if check_pin and not (LOGIN_REQUIRED and _has_session()):
-        now, ip = time.time(), _client_ip()
-        with _tok_lock:
-            fails = _pin_fails.setdefault(ip, collections.deque())
-            while fails and now - fails[0] >= PIN_FAIL_WINDOW:
-                fails.popleft()
-            if len(_pin_fails) > 1000:
-                for k in [k for k, v in _pin_fails.items() if not v]:
-                    del _pin_fails[k]
-            if len(fails) >= PIN_FAIL_LIMIT:
-                return None, (jsonify({"ok": False, "error": "too_many_attempts"}), 429)
-            pin = body.get("pin")
-            if not isinstance(pin, str) or not hmac.compare_digest(pin.encode(), TOKEN_PAGE_PIN.encode()):
-                fails.append(now)
-                return None, (jsonify({"ok": False, "error": "wrong_pin"}), 403)
-        if LOGIN_REQUIRED:
-            g.issue_session = True
-    return body, None
-
-
-@app.route("/api/token/status")
-def api_token_status():
-    authed = not LOGIN_REQUIRED or _has_session()
-    if not authed:      # a stranger learns only that the page exists
-        return jsonify({"ok": True, "enabled": _token_page_enabled(), "authed": False})
-    return jsonify({"ok": True, "enabled": _token_page_enabled(), "authed": True, **_token_status()})
-
-
-@app.route("/api/token", methods=["POST"])
-def api_token():
-    if not _token_page_enabled():
-        return jsonify({"ok": False, "error": "token_page_disabled"}), 404
-    body, err = _json_body_with_pin()
-    if err:
-        return err
-    kind = body.get("kind")
-    token = body.get("token")
-    token = "".join(token.split()) if isinstance(token, str) else ""
-    if kind not in ("access", "refresh") or not _TOKEN_RE.fullmatch(token):
-        return jsonify({"ok": False, "error": "invalid_input"}), 400
-    try:
-        with _tok_lock:
-            if kind == "access":
-                _save_tokens(token, _load_tokens()["refresh"])
-            else:
-                _refresh_access(token)      # proves the refresh token works and stores the new pair
-    except Exception:
-        app.logger.error("token update failed (%s)", kind)
-        return jsonify({"ok": False, "error": "refresh_failed" if kind == "refresh" else "storage_unavailable"}), 502
-    with _state_lock:
-        _state_cache.update(data=None, ts=0.0)
-    return jsonify({"ok": True, **_token_status()})
-
-
-@app.route("/token")
-def token_page():
-    return Response(TOKEN_HTML, mimetype="text/html")
-
-
-@app.route("/api/token/qr.svg")
-def token_qr():
-    """QR code of the /token page URL, made locally. The page sends its own URL so a
-    path prefix added by a reverse proxy is kept; only an http(s) .../token URL is drawn."""
-    url = (request.args.get("u") or "").strip()
-    parts = urllib.parse.urlsplit(url)
-    hosts = {request.host, request.headers.get("X-Forwarded-Host", "").split(",")[-1].strip()} if TRUST_PROXY else {request.host}
-    if (len(url) > 300 or parts.scheme not in ("http", "https") or parts.netloc not in hosts
-            or not parts.path.endswith("/token") or parts.fragment
-            or (parts.query and not re.fullmatch(r"pair=[A-Za-z0-9_-]{6,40}", parts.query))):
-        return jsonify({"ok": False, "error": "invalid_input"}), 400
-    out = io.BytesIO()
-    qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(out)
-    return Response(out.getvalue(), mimetype="image/svg+xml")
-
-
-# ---------------- Login for the page and every API (car signs in once by QR) ----------------
-# Everything except /healthz and the sign-in routes below needs the `hub_session` cookie.
-# The car gets it by showing a pairing QR code that a phone approves (PIN, or an already
-# signed-in phone); the cookie then lasts SESSION_DAYS, so nobody types in the car.
-# Wrong PINs are counted per client address, so a stranger cannot lock the owner out, and an
-# already signed-in phone never needs the PIN.
-SESSION_COOKIE = "hub_session"
-SESSION_DAYS = 180
-MAX_SESSIONS = 20
-PAIR_TTL = 10 * 60
-PAIR_MAX_PENDING = 10
-PAIR_STARTS_PER_HOUR = 30
-_sess_lock = threading.Lock()
-_sessions = None            # sha256(token) -> {"created": ts}; loaded from SESSIONS_FILE on first use
-_pairs = {}                 # pairing code -> {"poll": sha256(secret), "created": ts, "approved": bool}
-_pair_starts = {}           # client address -> deque of start times
-
-# Reachable without a session. Each of them is harmless on its own: static pages, PIN-checked
-# routes, routes that need the secret `sid`/pairing secret, or Tesla's redirect carrying `state`.
-OPEN_PATHS = {"/healthz", "/token", "/api/token/status", "/api/token/qr.svg", "/api/token",
-              "/api/auth/pair/start", "/api/auth/pair/poll", "/api/auth/pair/approve", "/api/auth/login",
-              "/api/login/start", "/api/login/finish", "/api/login/vehicles", "/api/login/vehicle",
-              "/auth/tesla/callback"}
+# Reachable without a device cookie: static pages, routes that need a secret (a link or a sign-in id),
+# and Tesla's redirect carrying that sign-in id as `state`.
+OPEN_PATHS = {"/healthz", "/phone", "/api/qr.svg", "/api/phone/confirm", "/api/phone/finish", "/api/phone/token",
+              "/api/phone/cars", "/api/phone/car", "/auth/tesla/callback"}
+_rates = {}            # (bucket, client address) -> deque of event times
 
 
 def _client_ip():
-    """Address used for PIN and pairing limits. Behind one reverse proxy (TRUST_PROXY=1) the
-    last X-Forwarded-For entry, the one the proxy added, is the real client."""
+    """Address used for the rate limits. Behind one reverse proxy (TRUST_PROXY=1) the last
+    X-Forwarded-For entry, the one the proxy added, is the real client."""
     if TRUST_PROXY:
         last = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
         if last:
@@ -778,68 +961,138 @@ def _is_https():
     return request.is_secure or (TRUST_PROXY and request.headers.get("X-Forwarded-Proto", "") == "https")
 
 
+def _rate(bucket, limit, window, take=True):
+    """True while this client address has done fewer than `limit` of `bucket` in `window` seconds;
+    `take` records one more."""
+    now, key = time.time(), (bucket, _client_ip())
+    q = _rates.setdefault(key, collections.deque())
+    while q and now - q[0] >= window:
+        q.popleft()
+    if len(_rates) > 5000:
+        for k in [k for k, v in _rates.items() if not v or now - v[-1] > 3600]:
+            del _rates[k]
+    if len(q) >= limit:
+        return False
+    if take:
+        q.append(now)
+    return True
+
+
+def _json_body():
+    """(body, None) for a JSON object, else (None, error response). Requiring JSON keeps a
+    cross-site HTML form from changing anything."""
+    if not request.is_json:
+        return None, (jsonify({"ok": False, "error": "json_required"}), 415)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_input"}), 400)
+    return body, None
+
+
+# ---------------- PIN login in front of everything ----------------
+# Without the `hub_login` cookie only the routes in GATE_OPEN answer. The car shows a QR code that a
+# phone approves with the PIN (or the phone is already logged in), or someone types the PIN on the
+# screen. The cookie lasts LOGIN_DAYS. A wrong PIN is counted per client address, so a stranger
+# locks only himself out. Behind this gate the multi-device logic (hub_device cookie) is unchanged.
+# No PIN set = closed. LYRICS_LOGIN=off only when your own proxy already logs people in.
+TOKEN_PAGE_PIN = _env("TOKEN_PAGE_PIN")
+LOGIN_REQUIRED = _env("LYRICS_LOGIN", default="on").lower() not in ("off", "0", "false", "no")
+SESSIONS_FILE = _env("SESSIONS_FILE", default="/data/sessions.json")
+LOGIN_COOKIE = "hub_login"
+LOGIN_DAYS = 180
+MAX_LOGINS = 50
+PAIR_TTL = 10 * 60
+PAIR_MAX_PENDING = 10
+PAIR_STARTS_PER_HOUR = 30
+PIN_FAILS = 5                    # wrong PINs per address per 15 minutes
+GATE_OPEN = {"/healthz", "/login", "/api/auth/status", "/api/auth/pair/start", "/api/auth/pair/poll",
+             "/api/auth/login", "/api/auth/qr.svg"}
+_login_lock = threading.Lock()
+_logged_in = None                # sha256(cookie) -> {"created": ts}; loaded from SESSIONS_FILE on first use
+_pairs = {}                      # pairing id -> {"poll", "created", "approved", "used", "code", "linked"}
+_login_link = {}                 # sha256(login cookie) -> {"pid", "code", "created"}: that screen's link to the phone
+LOGIN_HTML = (Path(__file__).with_name("static") / "login.html").read_text(encoding="utf-8")
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _pin_enabled():
+    return len(TOKEN_PAGE_PIN) >= 6
+
+
 def _sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def _sessions_loaded():
-    """Caller holds _sess_lock."""
-    global _sessions
-    if _sessions is None:
-        _sessions = {}
+def _logins_loaded():
+    """Caller holds _login_lock."""
+    global _logged_in
+    if _logged_in is None:
+        _logged_in = {}
         try:
             with open(SESSIONS_FILE, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                _sessions = {k: v for k, v in data.items() if isinstance(v, dict) and isinstance(v.get("created"), (int, float))}
+                _logged_in = {k: v for k, v in data.items()
+                              if isinstance(v, dict) and isinstance(v.get("created"), (int, float))}
         except Exception:
             pass
-    return _sessions
+    return _logged_in
 
 
-def _session_create():
+def _login_create():
     token = secrets.token_urlsafe(32)
-    with _sess_lock:
-        sessions = _sessions_loaded()
+    with _login_lock:
+        rows = _logins_loaded()
         now = time.time()
-        for k in [k for k, v in sessions.items() if now - v["created"] > SESSION_DAYS * 86400]:
-            del sessions[k]
-        while len(sessions) >= MAX_SESSIONS:
-            del sessions[min(sessions, key=lambda k: sessions[k]["created"])]
-        sessions[_sha(token)] = {"created": now}
+        for k in [k for k, v in rows.items() if now - v["created"] > LOGIN_DAYS * 86400]:
+            del rows[k]
+        while len(rows) >= MAX_LOGINS:
+            del rows[min(rows, key=lambda k: rows[k]["created"])]
+        rows[_sha(token)] = {"created": now}
         try:
-            _atomic_write_json(SESSIONS_FILE, sessions)
+            _atomic_write_json(SESSIONS_FILE, rows)
         except Exception:
-            app.logger.error("sessions not saved")      # the session still works until a restart
+            app.logger.error("logins not saved")        # still valid until a restart
     return token
 
 
-def _has_session():
-    if "has_session" not in g:
-        tok = request.cookies.get(SESSION_COOKIE, "")
+def _is_logged_in():
+    if "logged_in" not in g:
+        tok = request.cookies.get(LOGIN_COOKIE, "")
         ok = False
         if tok and len(tok) < 200:
-            with _sess_lock:
-                rec = _sessions_loaded().get(_sha(tok))
-            ok = bool(rec) and time.time() - rec["created"] <= SESSION_DAYS * 86400
-        g.has_session = ok
-    return g.has_session
+            with _login_lock:
+                rec = _logins_loaded().get(_sha(tok))
+            ok = bool(rec) and time.time() - rec["created"] <= LOGIN_DAYS * 86400
+        g.logged_in = ok
+    return g.logged_in
 
 
 @app.before_request
-def _require_login():
-    if not LOGIN_REQUIRED or request.path in OPEN_PATHS or _has_session():
+def _login_gate():
+    """First level: registered before the device cookie check, so nothing behind it is reached."""
+    if not LOGIN_REQUIRED or request.path in GATE_OPEN:
         return None
-    if request.path in ("/", "/index.html") and request.method == "GET":
-        return Response(LOGIN_HTML, mimetype="text/html", headers={"Cache-Control": "no-store"})
+    if not _pin_enabled():
+        return Response("Closed: set TOKEN_PAGE_PIN (6 or more characters) on the server to open it.",
+                        503, mimetype="text/plain", headers=_NO_STORE)
+    if _is_logged_in():
+        return None
+    if request.method == "GET" and request.path in ("/", "/index.html", "/phone"):
+        return Response(LOGIN_HTML, mimetype="text/html", headers=_NO_STORE)   # same address, so ?c= survives
     return jsonify({"ok": False, "error": "login_required"}), 401
 
 
 @app.after_request
-def _issue_session_cookie(response):
-    if g.get("issue_session"):
-        response.set_cookie(SESSION_COOKIE, _session_create(), max_age=SESSION_DAYS * 86400, httponly=True,
-                            samesite="Lax", secure=_is_https(), path="/")
+def _issue_login_cookie(response):
+    if g.get("issue_login"):
+        token = _login_create()
+        pair = g.get("pair_link")
+        if pair:                 # the car's first link/start reuses this pairing id and code: one QR, one code
+            with _login_lock:
+                _login_link[_sha(token)] = {"pid": pair[0], "code": pair[1], "created": time.time()}
+        response.set_cookie(LOGIN_COOKIE, token, max_age=LOGIN_DAYS * 86400, httponly=True,
+                            samesite="Lax", secure=_is_https(), path=COOKIE_PATH)
     return response
 
 
@@ -851,33 +1104,38 @@ def _pair_get(pid):
     return _pairs.get(pid) if isinstance(pid, str) else None
 
 
+@app.route("/login")
+def login_page():
+    return Response(LOGIN_HTML, mimetype="text/html", headers=_NO_STORE)
+
+
+@app.route("/api/auth/status")
+def api_auth_status():
+    return jsonify({"ok": True, "enabled": _pin_enabled(), "authed": not LOGIN_REQUIRED or _is_logged_in()})
+
+
 @app.route("/api/auth/pair/start", methods=["POST"])
 def api_pair_start():
-    """The car asks for a pairing code to show as a QR code; `poll` is its private secret."""
-    if not _token_page_enabled():
-        return jsonify({"ok": False, "error": "token_page_disabled"}), 404
-    ip, now = _client_ip(), time.time()
+    """The car asks for a pairing id to show as a QR code; `poll` is its private secret."""
+    if not _pin_enabled():
+        return jsonify({"ok": False, "error": "login_disabled"}), 503
+    if not _rate("pair_start", PAIR_STARTS_PER_HOUR, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
     with _login_lock:
-        q = _pair_starts.setdefault(ip, collections.deque())
-        while q and now - q[0] > 3600:
-            q.popleft()
-        if len(q) >= PAIR_STARTS_PER_HOUR:
-            return jsonify({"ok": False, "error": "too_many_attempts"}), 429
-        q.append(now)
-        if len(_pair_starts) > 1000:
-            _pair_starts.clear()
         _pair_get("")
         while len(_pairs) >= PAIR_MAX_PENDING:
             del _pairs[min(_pairs, key=lambda k: _pairs[k]["created"])]
         pid, poll = secrets.token_urlsafe(6), secrets.token_urlsafe(32)
-        _pairs[pid] = {"poll": _sha(poll), "created": now, "approved": False}
-    return jsonify({"ok": True, "pid": pid, "poll": poll, "ttl": PAIR_TTL})
+        code = "".join(secrets.choice(_CODE_CHARS) for _ in range(4))
+        _pairs[pid] = {"poll": _sha(poll), "created": time.time(), "approved": False, "used": False,
+                       "code": code, "linked": False}
+    return jsonify({"ok": True, "pid": pid, "poll": poll, "code": code, "ttl": PAIR_TTL})
 
 
 @app.route("/api/auth/pair/approve", methods=["POST"])
 def api_pair_approve():
-    """The phone approves a pairing code: with the PIN, or with its own session."""
-    body, err = _json_body_with_pin()
+    """A phone that is already logged in approves a pairing id (the gate has checked its cookie)."""
+    body, err = _json_body()
     if err:
         return err
     with _login_lock:
@@ -890,42 +1148,118 @@ def api_pair_approve():
 
 @app.route("/api/auth/pair/poll", methods=["POST"])
 def api_pair_poll():
-    body = request.get_json(silent=True) if request.is_json else None
-    if not isinstance(body, dict):
-        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    body, err = _json_body()
+    if err:
+        return err
     with _login_lock:
         pair = _pair_get(body.get("pid"))
         secret = body.get("poll")
-        if pair is None or not isinstance(secret, str) or not hmac.compare_digest(pair["poll"], _sha(secret)):
+        if (pair is None or pair["used"] or not isinstance(secret, str)
+                or not hmac.compare_digest(pair["poll"], _sha(secret))):
             return jsonify({"ok": False, "error": "login_expired"}), 403
         if not pair["approved"]:
             return jsonify({"ok": True, "approved": False})
-        del _pairs[body["pid"]]
-    g.issue_session = True
+        pair["used"] = True
+    dev = _device_from_cookie()
+    if dev and _me(dev).get("signed_in"):       # this screen already has its Tesla: PIN straight to the lyrics
+        with _login_lock:
+            pair["linked"] = True
+    else:
+        g.pair_link = (body["pid"], pair["code"])
+    g.issue_login = True
     return jsonify({"ok": True, "approved": True})
+
+
+@app.route("/api/auth/pair/info", methods=["POST"])
+def api_pair_info():
+    """For the phone after its PIN: has the car reached its Tesla link step (`link`), does it already
+    have its Tesla (`linked`), or is it still loading (`waiting`)? Needs the login cookie."""
+    body, err = _json_body()
+    if err:
+        return err
+    pid = body.get("pid")
+    with _login_lock:
+        pair = _pair_get(pid)
+    with _pend_lock:
+        live = isinstance(pid, str) and pid in _links
+    state = "linked" if pair and pair["linked"] else "link" if live else "waiting" if pair else "gone"
+    return jsonify({"ok": True, "state": state})
 
 
 @app.route("/api/auth/login", methods=["POST"])
 def api_auth_login():
-    """PIN straight to a session (a phone or PC; the car can use it too if you do not mind typing)."""
-    body, err = _json_body_with_pin()
+    """PIN to a login cookie (phone, PC or the car's keyboard). With `pair`, it also approves that
+    car's QR code."""
+    if not _pin_enabled():
+        return jsonify({"ok": False, "error": "login_disabled"}), 503
+    body, err = _json_body()
     if err:
         return err
-    g.issue_session = True
+    if not _rate("pin_fail", PIN_FAILS, 900, take=False):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    pin = body.get("pin")
+    if not isinstance(pin, str) or not hmac.compare_digest(pin.encode(), TOKEN_PAGE_PIN.encode()):
+        _rate("pin_fail", PIN_FAILS, 900)
+        return jsonify({"ok": False, "error": "wrong_pin"}), 403
+    pid = body.get("pair")
+    if pid:
+        with _login_lock:
+            pair = _pair_get(pid)
+            if pair is not None:
+                pair["approved"] = True
+    g.issue_login = True
     return jsonify({"ok": True})
 
 
-LOGIN_HTML = (Path(__file__).with_name("static") / "login.html").read_text(encoding="utf-8")
+@app.route("/api/auth/qr.svg")
+def api_auth_qr():
+    """QR of this server's /login?pair=<id> address, drawn locally, for the car's login screen."""
+    return _qr_response("/login", r"pair=[A-Za-z0-9_-]{6,40}")
 
 
-# ---------------- Phone sign-in: car QR -> phone -> Tesla login -> tokens on the server ----------------
-# Tesla's own login page handles the password; this server only ever sees the one-time
-# authorization code and the tokens it is traded for. The PIN is checked once, at
-# /api/login/start; the random `sid` it returns then stands for "PIN passed" for 15 minutes.
+@app.before_request
+def _need_device():
+    if request.path in OPEN_PATHS or request.path == "/login" or request.path.startswith("/api/auth/"):
+        return None
+    dev = _device_from_cookie()
+    if dev:
+        g.device = dev
+        return None
+    if request.path == "/" and request.method == "GET":       # the page hands a new browser its cookie
+        if not _rate("device", DEVICE_STARTS_PER_HOUR, 3600):
+            return Response("Too many new devices from this address. Try again later.", 429, mimetype="text/plain")
+        made = _device_new()
+        if made is None:
+            return Response("This server is full. Try again later.", 503, mimetype="text/plain")
+        g.cookie_token, g.device = made
+        return None
+    return jsonify({"ok": False, "error": "no_device"}), 401
+
+
+@app.after_request
+def _issue_device_cookie(response):
+    token = g.get("cookie_token")
+    if token:
+        response.set_cookie(DEVICE_COOKIE, token, max_age=DEVICE_DAYS * 86400, httponly=True,
+                            samesite="Lax", secure=_is_https(), path=COOKIE_PATH)
+    return response
+
+
+# ---------------- Phone sign-in: car QR -> phone -> Tesla login -> this device only ----------------
+# The car screen shows a QR code (a secret link id) and, next to it, a 4-character code that is NOT
+# in the QR. The phone must type that code before it gets a Tesla login for THAT screen. So a link
+# sent to a stranger cannot bind the stranger's Tesla account to your screen, or yours to theirs,
+# unless the stranger can read the code off the screen too. Tesla's own page takes the password.
+LINK_TTL = 10 * 60
+LINK_MAX_PENDING = 200
+LINK_TRIES = 5                  # wrong codes before a link is thrown away
 LOGIN_TTL = 15 * 60
-LOGIN_MAX_PENDING = 5
-_logins = {}          # sid -> {"verifier", "created", "access", "vehicles"}
-_login_lock = threading.Lock()
+LOGIN_MAX_PENDING = 50
+_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"      # no 0/O/1/I
+_pend_lock = threading.Lock()
+_links = {}           # link id -> {"dev", "code", "created", "tries"}
+_dev_link = {}        # device -> its current link id
+_logins = {}          # sid -> {"dev", "verifier", "created", "acct", "cars"}
 
 
 def _fleet_login():
@@ -936,12 +1270,52 @@ def _login_redirect_uri():
     return TESLA_REDIRECT_URI if _fleet_login() else OWNER_REDIRECT_URI
 
 
-def _login_get(sid):
-    """The pending login for `sid`, or None. Expired ones are dropped. Caller holds _login_lock."""
+def _expire_pending():
+    """Drop expired links and sign-ins. Caller holds _pend_lock."""
     now = time.time()
+    for k in [k for k, v in _links.items() if now - v["created"] > LINK_TTL]:
+        _dev_link.pop(_links.pop(k)["dev"], None)
     for k in [k for k, v in _logins.items() if now - v["created"] > LOGIN_TTL]:
         del _logins[k]
+
+
+def _login_get(sid):
+    """The pending sign-in `sid`, or None. Caller holds _pend_lock."""
+    _expire_pending()
     return _logins.get(sid) if isinstance(sid, str) else None
+
+
+@app.route("/api/link/start", methods=["POST"])
+def api_link_start():
+    """The car screen asks for a QR link and the code to show beside it."""
+    _, err = _json_body()
+    if err:
+        return err
+    if not _rate("link", LINK_STARTS_PER_HOUR, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    dev = g.device
+    lid, code = secrets.token_urlsafe(9), "".join(secrets.choice(_CODE_CHARS) for _ in range(4))
+    tok = request.cookies.get(LOGIN_COOKIE, "")
+    with _login_lock:
+        carried = _login_link.get(_sha(tok)) if tok else None
+        if carried and time.time() - carried["created"] > PAIR_TTL:
+            carried = _login_link.pop(_sha(tok))
+            carried = None
+    with _pend_lock:
+        _expire_pending()
+        if carried:                 # the QR the car showed at login is this screen's link; same code
+            have = _links.get(carried["pid"])
+            if have and have["dev"] == dev:
+                return jsonify({"ok": True, "lid": carried["pid"], "code": have["code"], "ttl": LINK_TTL})
+            lid, code = carried["pid"], carried["code"]
+        old = _dev_link.pop(dev, None)
+        _links.pop(old, None)
+        while len(_links) >= LINK_MAX_PENDING:
+            gone = min(_links, key=lambda k: _links[k]["created"])
+            _dev_link.pop(_links.pop(gone)["dev"], None)
+        _links[lid] = {"dev": dev, "code": code, "created": time.time(), "tries": 0}
+        _dev_link[dev] = lid
+    return jsonify({"ok": True, "lid": lid, "code": code, "ttl": LINK_TTL})
 
 
 def _pkce_pair():
@@ -950,8 +1324,45 @@ def _pkce_pair():
     return verifier, challenge
 
 
+@app.route("/api/phone/confirm", methods=["POST"])
+def api_phone_confirm():
+    """The phone types the screen's code; the answer is the Tesla login address for that screen."""
+    body, err = _json_body()
+    if err:
+        return err
+    if not _rate("confirm_fail", CONFIRM_FAILS, 900, take=False) or not _rate("confirm", CONFIRMS_PER_HOUR, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    lid, code = body.get("lid"), str(body.get("code") or "").strip().upper()
+    verifier, challenge = _pkce_pair()
+    sid = secrets.token_urlsafe(24)
+    with _pend_lock:
+        _expire_pending()
+        link = _links.get(lid) if isinstance(lid, str) else None
+        if link is None:
+            _rate("confirm_fail", CONFIRM_FAILS, 900)           # guessing link ids counts as a wrong code
+            return jsonify({"ok": False, "error": "login_expired"}), 403
+        if not hmac.compare_digest(code.encode(), link["code"].encode()):
+            link["tries"] += 1
+            if link["tries"] >= LINK_TRIES:
+                _dev_link.pop(_links.pop(lid)["dev"], None)
+            _rate("confirm_fail", CONFIRM_FAILS, 900)
+            return jsonify({"ok": False, "error": "wrong_code"}), 403
+        if _device(link["dev"]) is None:
+            return jsonify({"ok": False, "error": "login_expired"}), 403
+        while len(_logins) >= LOGIN_MAX_PENDING:
+            del _logins[min(_logins, key=lambda k: _logins[k]["created"])]
+        _logins[sid] = {"dev": link["dev"], "verifier": verifier, "created": time.time(), "acct": "", "cars": None}
+    scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if _fleet_login()
+                            else "openid email offline_access")
+    q = {"client_id": TESLA_CLIENT_ID, "redirect_uri": _login_redirect_uri(), "response_type": "code",
+         "scope": scope, "state": sid, "code_challenge": challenge, "code_challenge_method": "S256",
+         "locale": "en-US", "prompt": "login"}
+    return jsonify({"ok": True, "sid": sid, "mode": "redirect" if _fleet_login() else "paste",
+                    "url": TESLA_AUTH_URL + "?" + urllib.parse.urlencode(q)})
+
+
 def _login_exchange(code, verifier):
-    """Trade an authorization code for tokens (stored by the caller). Raises on failure."""
+    """Trade an authorization code for tokens. Raises on failure."""
     form = {"grant_type": "authorization_code", "client_id": TESLA_CLIENT_ID, "code": code,
             "redirect_uri": _login_redirect_uri(), "code_verifier": verifier}
     if _fleet_login():
@@ -967,49 +1378,35 @@ def _login_exchange(code, verifier):
 
 
 def _login_finish_code(sid, code):
-    """Exchange `code` for the pending login `sid` and store the tokens at once: Tesla
-    invalidates the account's older refresh token as soon as a new one exists."""
-    with _login_lock:
+    """Exchange `code` for pending sign-in `sid` and store the tokens on the account at once:
+    Tesla invalidates the account's older refresh token as soon as a new one exists, so every
+    device already on this account must get the new pair now, not when a car is picked.
+    Returns an error name or None."""
+    with _pend_lock:
         pending = _login_get(sid)
         verifier = pending["verifier"] if pending else None
     if not verifier:
         return "login_expired"
     try:
         access, refresh = _login_exchange(code, verifier)
-        with _tok_lock:
-            _save_tokens(access, refresh, vin="")
+        acct = _account_id(access)
+        with _acct_lock(acct):
+            _account_store(acct, access, refresh)
+    except RuntimeError as e:
+        if str(e) == "server_full":
+            return "server_full"
+        app.logger.error("login exchange failed: %s", type(e).__name__)
+        return "login_failed"
     except Exception as e:
         app.logger.error("login exchange failed: %s", type(e).__name__)   # never the code or tokens
         return "login_failed"
-    with _login_lock:
+    with _pend_lock:
         pending = _login_get(sid)
         if pending:
-            pending.update(access=access, vehicles=None)
-    _vin_cache["vin"] = FORCED_VIN or None
-    with _state_lock:
-        _state_cache.update(data=None, ts=0.0)
+            pending.update(acct=acct, cars=None)
+    if pending:
+        _cars_cache.pop(pending["dev"])
     return None
-
-
-@app.route("/api/login/start", methods=["POST"])
-def api_login_start():
-    body, err = _json_body_with_pin()
-    if err:
-        return err
-    verifier, challenge = _pkce_pair()
-    sid = secrets.token_urlsafe(24)
-    with _login_lock:
-        _login_get("")                                   # drop expired
-        while len(_logins) >= LOGIN_MAX_PENDING:
-            del _logins[min(_logins, key=lambda k: _logins[k]["created"])]
-        _logins[sid] = {"verifier": verifier, "created": time.time(), "access": "", "vehicles": None}
-    scope = TESLA_SCOPE or ("openid vehicle_device_data offline_access" if _fleet_login()
-                            else "openid email offline_access")
-    q = {"client_id": TESLA_CLIENT_ID, "redirect_uri": _login_redirect_uri(), "response_type": "code",
-         "scope": scope, "state": sid, "code_challenge": challenge, "code_challenge_method": "S256",
-         "locale": "en-US", "prompt": "login"}
-    return jsonify({"ok": True, "sid": sid, "mode": "redirect" if _fleet_login() else "paste",
-                    "url": TESLA_AUTH_URL + "?" + urllib.parse.urlencode(q)})
 
 
 def _code_from_paste(text, sid):
@@ -1029,14 +1426,17 @@ def _code_from_paste(text, sid):
     return code if re.fullmatch(r"[A-Za-z0-9._~-]{10,2048}", code) else None
 
 
-@app.route("/api/login/finish", methods=["POST"])
-def api_login_finish():
+_LOGIN_ERR_STATUS = {"login_failed": 502, "server_full": 503}
+
+
+@app.route("/api/phone/finish", methods=["POST"])
+def api_phone_finish():
     """Owner-API mode: the phone pastes the address Tesla's login ended on."""
-    body, err = _json_body_with_pin(check_pin=False)
+    body, err = _json_body()
     if err:
         return err
     sid = body.get("sid")
-    with _login_lock:
+    with _pend_lock:
         known = _login_get(sid) is not None
     if not known:
         return jsonify({"ok": False, "error": "login_expired"}), 403
@@ -1045,8 +1445,8 @@ def api_login_finish():
         return jsonify({"ok": False, "error": "invalid_input"}), 400
     failed = _login_finish_code(sid, code)
     if failed:
-        return jsonify({"ok": False, "error": failed}), 502 if failed == "login_failed" else 403
-    return jsonify({"ok": True, **_token_status()})
+        return jsonify({"ok": False, "error": failed}), _LOGIN_ERR_STATUS.get(failed, 403)
+    return jsonify({"ok": True})
 
 
 @app.route("/auth/tesla/callback")
@@ -1060,84 +1460,163 @@ def auth_tesla_callback():
     if failed:
         return Response("Sign-in failed (%s). Close this page and try again." % failed, 400, mimetype="text/plain")
     resp = Response("", 302)
-    resp.headers["Location"] = "../../token"      # this route is two levels deep, so this is the /token page
+    resp.headers["Location"] = "../../phone"      # this route is two levels below the app root
     return resp
 
 
-def _list_vehicles(sid):
-    """[{id, name}] for the pending login, one Tesla call (cached for the login's life)."""
-    with _login_lock:
+def _pending_account(sid):
+    """(pending sign-in, error response) for a sign-in that has its tokens."""
+    with _pend_lock:
         pending = _login_get(sid)
-        if pending is None or not pending["access"]:
-            return None
-        if pending["vehicles"] is not None:
-            return pending["vehicles"]
-        access = pending["access"]
-    _, txt = _tesla_get("/api/1/vehicles", access)
-    cars = []
-    for v in (json.loads(txt).get("response") or []):
-        if isinstance(v, dict) and re.fullmatch(r"[A-Z0-9]{17}", str(v.get("vin") or "")):
-            cars.append({"id": v["vin"], "name": str(v.get("display_name") or "Tesla")[:40],
-                         "tail": v["vin"][-4:]})
-    with _login_lock:
-        pending = _login_get(sid)
-        if pending is not None:
-            pending["vehicles"] = cars
-    return cars
+        pending = dict(pending) if pending else None
+    if pending is None or not pending["acct"] or _account_tokens(pending["acct"]) is None:
+        return None, (jsonify({"ok": False, "error": "login_expired"}), 403)
+    return pending, None
 
 
-def _choose_vehicle(sid, vin):
-    with _tok_lock:
-        tok = _load_tokens()
-        _save_tokens(tok["access"], tok["refresh"], vin=vin)
-    _vin_cache["vin"] = vin
-    with _state_lock:
-        _state_cache.update(data=None, ts=0.0)
-    with _login_lock:
+def _finish_binding(sid, pending, car):
+    if not _vin_allowed(car["id"]):
+        return jsonify({"ok": False, "error": "not_allowed"}), 403
+    if not _bind(pending["dev"], pending["acct"], car):
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    with _pend_lock:
         _logins.pop(sid, None)
+        for lid in [k for k, v in _links.items() if v["dev"] == pending["dev"]]:
+            del _links[lid]
+        _dev_link.pop(pending["dev"], None)
+    return jsonify({"ok": True, "chosen": car["name"]})
 
 
-@app.route("/api/login/vehicles", methods=["POST"])
-def api_login_vehicles():
+@app.route("/api/phone/token", methods=["POST"])
+def api_phone_token():
+    """Second way in, for when Tesla's own login does not work: the phone pastes an access token
+    (about 8 hours; renewed only if this account already has a refresh token here) or a refresh
+    token (renewed by the server). Needs a sign-in id, so the screen's code was typed first. The
+    account is taken from the token only after Tesla has accepted it: a made-up token that merely
+    names someone else's account is refused by Tesla and never reaches the store."""
+    body, err = _json_body()
+    if err:
+        return err
+    sid, kind = body.get("sid"), body.get("kind")
+    token = "".join(str(body.get("token") or "").split())
+    if kind not in ("access", "refresh") or not _TOKEN_RE.fullmatch(token):
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    if not _rate("token", 30, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    with _pend_lock:
+        pending = _login_get(sid)
+        dev = pending["dev"] if pending else None
+    if dev is None:
+        return jsonify({"ok": False, "error": "login_expired"}), 403
+    cars = None
+    try:
+        if kind == "refresh":
+            if not _hub_writable():
+                return jsonify({"ok": False, "error": "token_store_unwritable"}), 503
+            access, refresh = _refresh_grant(token)           # a rejected token fails here
+        else:
+            access, refresh = token, ""
+            _, txt = _http(API_HOST + "/api/1/vehicles", headers={"Authorization": "Bearer " + access})
+            cars, hidden = _parse_cars(txt)                    # Tesla accepted it
+            if not cars:
+                return jsonify({"ok": False, "error": "not_allowed" if hidden else "no_vehicle"}), 404
+        acct = _account_id(access)
+        with _acct_lock(acct):
+            old = _account_tokens(acct)
+            if not refresh and old:
+                refresh = old[1]                               # never wipe a refresh token other screens rely on
+            _account_store(acct, access, refresh)
+    except RuntimeError as e:
+        if str(e) == "server_full":
+            return jsonify({"ok": False, "error": "server_full"}), 503
+        return jsonify({"ok": False, "error": "invalid_token"}), 400
+    except Exception as e:
+        app.logger.error("token paste failed (%s): %s", kind, type(e).__name__)      # never the token
+        if isinstance(e, urllib.error.HTTPError) and e.code in (400, 401, 403):
+            return jsonify({"ok": False, "error": "invalid_token"}), 400
+        return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+    if cars is not None:
+        _take_call(dev, acct)                                  # the check above was one Tesla call
+    with _pend_lock:
+        live = _login_get(sid)
+        if live is not None:
+            live.update(acct=acct, cars=cars)
+    _cars_cache.pop(dev)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/phone/cars", methods=["POST"])
+def api_phone_cars():
     """After sign-in: the account's cars. A single car is chosen at once; with several the
-    phone picks one through /api/login/vehicle."""
-    body, err = _json_body_with_pin(check_pin=False)
+    phone picks the one this screen is in through /api/phone/car."""
+    body, err = _json_body()
     if err:
         return err
     sid = body.get("sid")
-    try:
-        cars = _list_vehicles(sid)
-    except CallCapReached as cap:
-        return jsonify({"ok": False, "error": cap.why}), 429
-    except Exception as e:
-        app.logger.error("vehicle list failed: %s", type(e).__name__)
-        return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
-    if cars is None:
-        return jsonify({"ok": False, "error": "login_expired"}), 403
-    if not cars:
-        return jsonify({"ok": False, "error": "no_vehicle"}), 404
-    if len(cars) == 1:
-        _choose_vehicle(sid, cars[0]["id"])
-        return jsonify({"ok": True, "chosen": cars[0]["name"], "vehicles": []})
-    return jsonify({"ok": True, "chosen": None, "vehicles": cars})
-
-
-@app.route("/api/login/vehicle", methods=["POST"])
-def api_login_vehicle():
-    body, err = _json_body_with_pin(check_pin=False)
+    pending, err = _pending_account(sid)
     if err:
         return err
-    sid, vin = body.get("sid"), body.get("id")
-    with _login_lock:
-        pending = _login_get(sid)
-        cars = pending["vehicles"] if pending else None
+    cars = pending["cars"]
     if cars is None:
-        return jsonify({"ok": False, "error": "login_expired"}), 403
-    car = next((c for c in cars if c["id"] == vin), None)
+        try:
+            cars, hidden = _fetch_cars(pending["dev"], pending["acct"])
+        except CallCapReached as cap:
+            return jsonify({"ok": False, "error": cap.why}), 429
+        except Exception as e:
+            app.logger.error("vehicle list failed: %s", type(e).__name__)
+            return jsonify({"ok": False, "error": "upstream_unavailable"}), 502
+        if not cars:
+            return jsonify({"ok": False, "error": "not_allowed" if hidden else "no_vehicle"}), 404
+        with _pend_lock:
+            live = _login_get(sid)
+            if live is not None:
+                live["cars"] = cars
+    if len(cars) == 1:
+        return _finish_binding(sid, pending, cars[0])
+    return jsonify({"ok": True, "chosen": None, "cars": cars})
+
+
+@app.route("/api/phone/car", methods=["POST"])
+def api_phone_car():
+    body, err = _json_body()
+    if err:
+        return err
+    sid = body.get("sid")
+    pending, err = _pending_account(sid)
+    if err:
+        return err
+    car = next((c for c in (pending["cars"] or []) if c["id"] == body.get("id")), None)
     if car is None:
         return jsonify({"ok": False, "error": "invalid_input"}), 400
-    _choose_vehicle(sid, car["id"])
-    return jsonify({"ok": True, "chosen": car["name"]})
+    return _finish_binding(sid, pending, car)
+
+
+@app.route("/phone")
+def phone_page():
+    return Response(PHONE_HTML, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+
+def _qr_response(suffix, query_re):
+    """QR code of an address of this server, made locally. The page sends its own URL so a path prefix
+    added by a reverse proxy is kept; only an http(s) .../<suffix>?<query> URL is drawn."""
+    if not _rate("qr", 120, 3600):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    url = (request.args.get("u") or "").strip()
+    parts = urllib.parse.urlsplit(url)
+    hosts = {request.host, request.headers.get("X-Forwarded-Host", "").split(",")[-1].strip()} if TRUST_PROXY else {request.host}
+    if (len(url) > 300 or parts.scheme not in ("http", "https") or parts.netloc not in hosts
+            or not parts.path.endswith(suffix) or parts.fragment
+            or (parts.query and not re.fullmatch(query_re, parts.query))):
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    out = io.BytesIO()
+    qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(out)
+    return Response(out.getvalue(), mimetype="image/svg+xml")
+
+
+@app.route("/api/qr.svg")
+def qr_svg():
+    return _qr_response("/phone", r"c=[A-Za-z0-9_-]{6,40}")
+
 
 
 # ---------------- Lyrics providers and matching ----------------
@@ -2709,41 +3188,32 @@ def api_translate():
     return jsonify({"ok": True, "trans": trans})
 
 
-# ---------------- Global settings: one lyric offset added to every song ----
+# ---------------- Per-device settings: one lyric offset added to every song ----
 GLOBAL_OFFSET_LIMIT = 5.0
-
-
-def _load_settings():
-    try:
-        with open(SETTINGS_FILE) as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
 
 
 @app.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
+    dev = g.device
     if request.method == "GET":
-        off = _load_settings().get("globalOffset", 0)
+        off = (_device(dev) or {}).get("offset", 0)
         if not isinstance(off, (int, float)) or not math.isfinite(off):
             off = 0
         return jsonify({"globalOffset": off})
-    if not request.is_json:
-        return jsonify({"ok": False, "error": "json_required"}), 415
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    body, err = _json_body()
+    if err:
+        return err
     try:
         off = round(float(body.get("globalOffset", 0)), 1)
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "invalid_input"}), 400
     if not math.isfinite(off) or abs(off) > GLOBAL_OFFSET_LIMIT:
         return jsonify({"ok": False, "error": "invalid_input"}), 400
-    with _settings_lock:
-        settings = _load_settings()
-        settings["globalOffset"] = off
-        _atomic_write_json(SETTINGS_FILE, settings)
+    with _hub_lock:
+        d = _hub_state()["devices"].get(dev)
+        if d is not None:
+            d["offset"] = off
+            _hub_save()
     return jsonify({"ok": True})
 
 
@@ -2872,8 +3342,8 @@ def index():
 
 # The in-car page (HTML, CSS and script in one file).
 INDEX_HTML = (Path(__file__).with_name("static") / "index.html").read_text(encoding="utf-8")
-# The phone page for pasting a new Tesla token.
-TOKEN_HTML = (Path(__file__).with_name("static") / "token.html").read_text(encoding="utf-8")
+# The phone page: type the code from the screen, sign in with Tesla.
+PHONE_HTML = (Path(__file__).with_name("static") / "phone.html").read_text(encoding="utf-8")
 
 if __name__ == "__main__":
     app.run(host=BIND_HOST, port=BIND_PORT)
