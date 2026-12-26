@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through GitHub's
-[private vulnerability reporting](../../../security/advisories/new) for this repository, not in a
+[private vulnerability reporting](https://github.com/manleong/tesla-hub/security/advisories/new) for this repository, not in a
 public issue. Do not include real tokens, VINs, PINs, cookies, host names or listening history.
 
 ## Design

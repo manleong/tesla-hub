@@ -2,7 +2,7 @@
 
 The README has the overall order. This page gives the DSM click paths and the permission details.
 Paths use `/volume1/docker/tesla-hub` for the project folder and
-`/volume1/docker/tesla-hub-data/lyrics` for the data folder; any names work.
+`/volume1/tesla-hub-data/lyrics` for the data folder (directly under the volume, so it is not an SMB shared folder); any names work.
 
 ## Before you start
 
@@ -32,10 +32,10 @@ root (Control Panel > Task Scheduler > Create > Scheduled Task > User-defined sc
 Enabled unticked, then Run):
 
 ```sh
-install -d -m 700 -o 10001 -g 10001 /volume1/docker/tesla-hub-data/lyrics
+install -d -m 700 -o 10001 -g 10001 /volume1/tesla-hub-data/lyrics
 ```
 
-Then set `LYRICS_DATA_DIR=/volume1/docker/tesla-hub-data/lyrics` in `.env`. Keeping it out of an
+Then set `LYRICS_DATA_DIR=/volume1/tesla-hub-data/lyrics` in `.env`. Keeping it out of an
 SMB share keeps the Tesla tokens in `hub.json` away from share users.
 
 ## 3. Allowed cars
@@ -67,7 +67,7 @@ which rewrites nginx and drops the rule.
 ## 6. Updating
 
 1. On the PC: `git pull` (or your own commits), `pwsh scripts/run-tests.ps1`.
-2. `pwsh scripts/deploy-to-nas.ps1` (dry run), then `-Apply`.
+2. `pwsh scripts/deploy-to-nas.ps1 -Target <drive>:\<folder>` (dry run), then `-Apply`.
 3. Container Manager > Project > `tesla-hub` > Action > **Build** (rebuilds the image from the new
    files; a plain restart keeps the old code). Then run `add-lyrics-address.sh` if the log or a
    DSM update asks for it.
@@ -81,6 +81,6 @@ which rewrites nginx and drops the rule.
 | `.env` | PIN, Fleet client secret, host names |
 | `tesla-private/private-key.pem` (offline copy too) | lost key = new key and new registration |
 | `config/` | allowed cars, public key |
-| data folder (`hub.json`) | screens and Tesla sign-ins (optional: without it, screens sign in again) |
+| data folder (`hub.json`, `sessions.json`, `mxm_token.json`, `reported.json`) | screens, PIN logins and Tesla sign-ins (optional: without it, screens sign in again) |
 
 Hyper Backup of the project and data folders covers all four. Do not put backups in a public share.

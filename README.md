@@ -87,7 +87,9 @@ DSM click paths and permission details are in [docs/SETUP-NAS.md](docs/SETUP-NAS
 
 ### 1. Get the files onto the NAS
 
-From a PC:
+First create the project folder on the NAS (File Station, for example `docker/tesla-hub`): the
+script does not create it. The script needs a `git clone` (it copies committed files); with a
+ZIP download use File Station as below. From a PC:
 
 ```powershell
 git clone https://github.com/manleong/tesla-hub.git
@@ -95,6 +97,9 @@ cd tesla-hub
 pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub'          # dry run
 pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub' -Apply
 ```
+
+To skip `-Target` next time, set `$env:TESLA_HUB_NAS_PATH = '\\<nas>\docker\tesla-hub'` in your
+PowerShell profile. The optional bili service (`services/bili/`) is copied only with `-IncludeBili`.
 
 Or download the repository ZIP and copy `docker-compose.yml`, `.env.example`, `services/`,
 `deploy/` and `config/` into the project folder with File Station.
@@ -127,7 +132,7 @@ Copy `.env.example` to `.env` in the project folder and edit it. Never commit `.
 | `LYRICS_USER_AGENT` | Empty for the default. |
 | `TRANSLATE_TARGET_LANG` | Translation target, e.g. `en` or `zh-CN`. |
 | `REPORT_GITHUB_REPO`, `REPORT_GITHUB_TOKEN`, `REPORT_GITHUB_LABEL` | Optional "wrong lyrics" button that opens GitHub issues; leave empty to hide it. |
-| `LYRICS_DATA_DIR` | Data folder on the NAS, e.g. `/volume1/docker/tesla-hub-data/lyrics`. |
+| `LYRICS_DATA_DIR` | Absolute data folder on the NAS, e.g. `/volume1/tesla-hub-data/lyrics`. Not inside a shared folder that users mount over SMB (see step 3). |
 | `BIND_ADDR`, `LYRICS_PORT` | `127.0.0.1` and `8475`. |
 | `LYRICS_HOSTS` | Host names that serve `/lyrics/`, primary first: `car.example.net car.example.com`. |
 
@@ -136,8 +141,12 @@ Copy `.env.example` to `.env` in the project folder and edit it. Never commit `.
 As root (DSM Task Scheduler > Create > Scheduled Task > User-defined script, user `root`):
 
 ```sh
-install -d -m 700 -o 10001 -g 10001 /volume1/docker/tesla-hub-data/lyrics
+install -d -m 700 -o 10001 -g 10001 /volume1/tesla-hub-data/lyrics
 ```
+
+A folder made this way directly under `/volume1` is not a DSM shared folder, so it never shows up
+over SMB. If you put it inside a shared folder (for example `docker`), anyone with access to that
+share can read the Tesla tokens in it.
 
 ### 4. Allowed cars
 
@@ -166,6 +175,8 @@ Container Manager > Project > Create > name `tesla-hub`, path = the project fold
 
 Run `deploy/add-lyrics-address.sh` as root. `lyrics-check.log` shows `App: OK`,
 `/lyrics (<host>): OK` for each host in `LYRICS_HOSTS`, and `Tesla public key (<domain>): OK`.
+Without a Fleet app (pasted tokens only) the key line says `NOT SERVED (404)`: that is expected
+and harmless, since there is no key to serve.
 
 ### 8. Tesla developer portal (only for Sign in with Tesla)
 
@@ -221,8 +232,8 @@ names never appear in the repository.
 |---|---|
 | **After a DSM update** | Run `deploy/add-lyrics-address.sh` as root (DSM rewrites nginx and drops the rule). |
 | **Update** | On the PC: `git pull`, `pwsh scripts/run-tests.ps1`, `pwsh scripts/deploy-to-nas.ps1`, then `-Apply`. Container Manager > Project > `tesla-hub` > **Build**. Open car tabs reload by themselves. |
-| **Back up** | `.env`, `tesla-private/` (plus an offline copy of the private key), `config/`, the data folder (`hub.json`). |
-| **Sign every screen out** | Stop the project, delete `hub.json` in the data folder, start it. |
+| **Back up** | `.env`, `tesla-private/` (plus an offline copy of the private key), `config/`, the whole data folder (`hub.json`, `sessions.json`, `mxm_token.json`, `reported.json`). |
+| **Sign every screen out** | Stop the project, delete `hub.json` and `sessions.json` in the data folder (`hub.json` alone leaves PIN logins valid), start it. |
 | **Logs** | Container Manager > Container > `tesla-hub-lyrics` > Log. |
 | **Old layout (`build: ./lyrics`)** | Follow [docs/MIGRATE-NAS-LAYOUT.md](docs/MIGRATE-NAS-LAYOUT.md). |
 

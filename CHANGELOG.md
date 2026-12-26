@@ -13,6 +13,12 @@ All notable changes to this project. Dates are UTC+8.
 - `deploy/add-lyrics-address.sh` reads the host names from `LYRICS_HOSTS` and
   `TESLA_FLEET_DOMAIN` in `.env`; all deploy scripts find the project folder from their own path.
 - `TESLA_FLEET_DOMAIN` has no built-in default; host names live only in `.env`.
+- `scripts/deploy-to-nas.ps1`: no built-in target (`-Target` or `TESLA_HUB_NAS_PATH`); blocks an
+  empty or non-`/volume...` `LYRICS_DATA_DIR` while the NAS compose still mounts an absolute data
+  path; also copies `config/allowed-cars.example.txt`; copies `services/bili/` only with
+  `-IncludeBili`.
+- `docs/MIGRATE-NAS-LAYOUT.md`: backup step first, dry run and copy before the old project is
+  stopped, undo covers `deploy/`, check that the bili profile did not start.
 
 ### Added
 - Optional bilibili mirror back in `services/bili/` (lyp04's upstream `bili/` at `fa6e667`,
