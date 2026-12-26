@@ -15,8 +15,11 @@ All notable changes to this project. Dates are UTC+8.
 - `TESLA_FLEET_DOMAIN` has no built-in default; host names live only in `.env`.
 - `scripts/deploy-to-nas.ps1`: no built-in target (`-Target` or `TESLA_HUB_NAS_PATH`); blocks an
   empty or non-`/volume...` `LYRICS_DATA_DIR` while the NAS compose still mounts an absolute data
-  path; also copies `config/allowed-cars.example.txt`; copies `services/bili/` only with
-  `-IncludeBili`.
+  path; copies `services/bili/` only with `-IncludeBili`.
+- `scripts/deploy-to-nas.ps1` copies only what the NAS runs: `docker-compose.yml`,
+  `services/lyrics/` without `tests/`, and `deploy/*.sh`. New `-IncludeDev` switch copies the tests,
+  `.env.example`, `config/allowed-cars.example.txt`, `deploy/README.md` and
+  `deploy/nginx.conf.example` as well (first install).
 - `docs/MIGRATE-NAS-LAYOUT.md`: backup step first, dry run and copy before the old project is
   stopped, undo covers `deploy/`, check that the bili profile did not start.
 

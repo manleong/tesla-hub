@@ -94,12 +94,15 @@ ZIP download use File Station as below. From a PC:
 ```powershell
 git clone https://github.com/manleong/tesla-hub.git
 cd tesla-hub
-pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub'          # dry run
-pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub' -Apply
+pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub' -IncludeDev          # dry run
+pwsh scripts/deploy-to-nas.ps1 -Target '\\<nas>\docker\tesla-hub' -IncludeDev -Apply
 ```
 
 To skip `-Target` next time, set `$env:TESLA_HUB_NAS_PATH = '\\<nas>\docker\tesla-hub'` in your
-PowerShell profile. The optional bili service (`services/bili/`) is copied only with `-IncludeBili`.
+PowerShell profile. By default the script copies only what the NAS runs: `docker-compose.yml`,
+`services/lyrics/` without `tests/`, and the `deploy/*.sh` scripts. `-IncludeDev` (first install)
+also copies `.env.example`, `config/allowed-cars.example.txt`, the tests, `deploy/README.md` and
+`deploy/nginx.conf.example`. The optional bili service (`services/bili/`) is copied only with `-IncludeBili`.
 
 Or download the repository ZIP and copy `docker-compose.yml`, `.env.example`, `services/`,
 `deploy/` and `config/` into the project folder with File Station.
@@ -269,7 +272,7 @@ Full table: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 | `deploy/make-tesla-key.sh` | NAS, root | Tesla Fleet key pair; fixes DSM permissions on `config/` |
 | `deploy/add-lyrics-address.sh` | NAS, root | DSM nginx rule for `/lyrics/` and the public key; health check |
 | `deploy/register-tesla-domain.sh` | NAS, root | Registers `TESLA_FLEET_DOMAIN` with Tesla |
-| `scripts/deploy-to-nas.ps1` | PC | Copies committed deployable files to the NAS share (dry run unless `-Apply`) |
+| `scripts/deploy-to-nas.ps1` | PC | Copies committed deployable files to the NAS share (dry run unless `-Apply`; `-IncludeDev` adds tests and examples) |
 | `scripts/run-tests.ps1` | PC | 8 test suites, `sh -n` of the deploy scripts, compose check |
 | `scripts/check-compose.py` | PC | Static check of `docker-compose.yml` and the Dockerfile without Docker |
 | `scripts/preflight-push.ps1` | PC | Clean tree, no token variables, secret scan of files and history |

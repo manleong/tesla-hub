@@ -21,7 +21,9 @@ file that `deploy/add-lyrics-address.sh` writes. No DSM reverse-proxy entry is n
 
 1. File Station: create the project folder (for example in the `docker` shared folder).
 2. Put the repository files in it. From a PC with the repository: map the share as a drive, then
-   `pwsh scripts/deploy-to-nas.ps1 -Target <drive>:\<folder> -Apply`. Without git: download the
+   `pwsh scripts/deploy-to-nas.ps1 -Target <drive>:\<folder> -IncludeDev -Apply` (`-IncludeDev` adds
+   `.env.example`, `config/allowed-cars.example.txt`, the tests and the deploy README / nginx example;
+   later updates leave it out and copy only what the NAS runs). Without git: download the
    repository ZIP (GitHub: Code > Download ZIP) and copy `docker-compose.yml`, `.env.example`, `services/`, `deploy/`, `config/`.
 3. Copy `.env.example` to `.env` in the same folder and fill it in (README, "Configuration").
 

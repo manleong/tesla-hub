@@ -58,6 +58,12 @@ The site keeps running until step 4. Steps 0 to 3 only copy files.
    `App: OK`, `/lyrics (<host>): OK` for each host and `Tesla public key (<domain>): OK`.
 7. Open the car page once. When everything works, delete the old `lyrics/` folder in the project
    folder (no longer used). The root `add-lyrics-address.sh` wrapper, if you have one, keeps working.
+8. Optional slim-down: the deploy script now copies only what the NAS runs (`docker-compose.yml`,
+   `services/lyrics/` without `tests/`, `deploy/*.sh`). Files from an earlier copy show as `extra`
+   in the dry run: `services/lyrics/tests/`, `.env.example`, `deploy/README.md`,
+   `deploy/nginx.conf.example`, `config/allowed-cars.example.txt`. You may delete them; the image does not
+   use them (the Dockerfile copies only `app.py`, `requirements.txt` and `static/`), so no rebuild is
+   needed. `-IncludeDev` copies them back.
 
 ## Undo
 

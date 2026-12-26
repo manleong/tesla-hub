@@ -3,12 +3,15 @@
   Copies the deployable files of a commit to the NAS project folder. Dry run unless -Apply.
 
 .DESCRIPTION
-  Copies ONLY tracked files, exactly as committed (LF line endings), from these paths:
-    docker-compose.yml, .env.example, config/allowed-cars.example.txt, services/lyrics/**, deploy/**
-    and services/bili/** only with -IncludeBili.
+  Copies ONLY tracked files, exactly as committed (LF line endings), and only what the NAS runs:
+    docker-compose.yml, services/lyrics/** (without tests/), deploy/*.sh (Task Scheduler scripts).
+  -IncludeDev also copies the tests and examples: services/lyrics/tests/**, .env.example,
+    config/allowed-cars.example.txt, deploy/README.md, deploy/nginx.conf.example
+    (use it on a first install to get .env.example).
+  -IncludeBili also copies services/bili/**.
   It never writes, renames or deletes .env, config\allowed-cars.txt (or anything else in config\
   except the example file), tesla-private\ or data\, and never deletes anything: files on the NAS
-  that are not in the repo are listed as "extra" and left alone.
+  under services\lyrics\ and deploy\ that are not in the deploy set are listed as "extra" and left alone.
   Uncommitted edits are not deployed (it copies -Ref, default HEAD) and are reported.
 
   The target folder must already exist. Give it with -Target, or set it once in your PowerShell
@@ -24,13 +27,15 @@
   pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\docker\tesla-hub'          # dry run: what would change
   pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\docker\tesla-hub' -Apply   # copy
   pwsh scripts/deploy-to-nas.ps1 -Apply      # with $env:TESLA_HUB_NAS_PATH set
+  pwsh scripts/deploy-to-nas.ps1 -Target '\\nas\docker\tesla-hub' -IncludeDev -Apply   # first install: + examples, tests
 #>
 [CmdletBinding()]
 param(
     [string]$Target = $env:TESLA_HUB_NAS_PATH,
     [string]$Ref = 'HEAD',
     [switch]$Apply,
-    [switch]$IncludeBili
+    [switch]$IncludeBili,
+    [switch]$IncludeDev
 )
 $ErrorActionPreference = 'Stop'
 $repo = (git rev-parse --show-toplevel 2>$null)
@@ -44,8 +49,10 @@ if ($Target.TrimEnd('\') -ieq $repo.TrimEnd('\')) { throw 'Target is the reposit
 $sha = (git rev-parse --short "$Ref^{commit}").Trim()
 if ($LASTEXITCODE -ne 0) { throw "Unknown ref: $Ref" }
 
-$include = '^(docker-compose\.yml|\.env\.example|config/allowed-cars\.example\.txt|services/lyrics/.+|deploy/.+)$'
-if ($IncludeBili) { $include = $include -replace '\|deploy/', '|services/bili/.+|deploy/' }
+$parts = @('docker-compose\.yml', 'services/lyrics/(?!tests/).+', 'deploy/[^/]+\.sh')
+if ($IncludeDev) { $parts += @('\.env\.example', 'config/allowed-cars\.example\.txt', 'services/lyrics/tests/.+', 'deploy/.+') }
+if ($IncludeBili) { $parts += 'services/bili/.+' }
+$include = '^(' + ($parts -join '|') + ')$'
 function Test-Protected([string]$p) {
     $p = $p -replace '\\', '/'
     if ($p -eq 'config/allowed-cars.example.txt') { return $false }   # the one example file deployed into config/
@@ -119,12 +126,12 @@ try {
         if ((Test-Path $envPath) -and ($envKeys -notcontains $k)) { $warnings += "NAS .env has no $k (see .env.example)." }
     }
     if (-not $absData -and -not $dataDirOk -and (Test-Path $envPath)) { $warnings += 'LYRICS_DATA_DIR in the NAS .env is missing, empty or relative: the data (Tesla tokens) stays in ./data/lyrics inside the project folder. Prefer an absolute /volume... path outside the SMB share (docs/SETUP-NAS.md).' }
-    if (-not (Test-Path $envPath)) { $warnings +='No .env in the target folder: copy .env.example to .env and fill it in before building.' }
+    if (-not (Test-Path $envPath)) { $warnings +='No .env in the target folder: copy .env.example to .env (deploy with -IncludeDev to get it) and fill it in before building.' }
     if (Test-Path (Join-Path $Target 'lyrics')) { $warnings += 'Old layout folder lyrics\ is still there. It is not used by the new compose; remove it after the migration (docs/MIGRATE-NAS-LAYOUT.md).' }
 
     Write-Host ''
     foreach ($r in $rows | Where-Object State -ne 'same') { Write-Host ("  {0,-8} {1}" -f $r.State, $r.Path) }
-    foreach ($e in $extra) { Write-Host ("  {0,-8} {1}  (not in the repo; left as is)" -f 'extra', $e) -ForegroundColor DarkGray }
+    foreach ($e in $extra) { Write-Host ("  {0,-8} {1}  (not in the deploy set; left as is)" -f 'extra', $e) -ForegroundColor DarkGray }
     $c = $rows | Group-Object State -AsHashTable -AsString
     Write-Host ''
     Write-Host ("Summary: {0} new, {1} changed, {2} same, {3} extra (kept). Protected and never touched: .env, config\ (except allowed-cars.example.txt), tesla-private\, data\." -f `
