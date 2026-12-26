@@ -31,12 +31,8 @@ jobs:
           python services/lyrics/tests/run_login_gate_test.py
           python services/lyrics/tests/run_fleet_test.py
           node services/lyrics/tests/run_lyrics_sync_test.js
-      - name: Syntax of the mirror and the page scripts
-        run: |
-          pip install -r services/bili/requirements.txt
-          python -m py_compile services/bili/app.py
-          node --check services/bili/static/boot.js
-          node --check services/bili/static/player.js
+      - name: Deploy scripts
+        run: for f in deploy/*.sh; do sh -n "$f"; done
       - name: Compose file
         run: |
           cp .env.example .env

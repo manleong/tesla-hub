@@ -4,21 +4,28 @@
 !.env.example
 *.env
 docker-compose.override.yml
-services/menu/menu-config.js
 
-# Runtime data: bilibili login cookies, lyrics settings, caches
+# Runtime data (devices, Tesla tokens, caches) and NAS-only folders
 data/
+tesla-private/
+config/tesla/
+*.pem
+*.key
+hub.json
 
-# Browser test harness
-tools/browser-harness/node_modules/
-tools/browser-harness/out/
+# Local checks and screenshots
+check-*/
+shots-*/
+node_modules/
 
 # Python
 __pycache__/
 *.py[cod]
 .venv/
+.venv-*/
+venv/
 
-# Local copies of the deploy examples
-deploy/oauth2-proxy.cfg
-deploy/emails.txt
+# Real allowed cars (the example stays tracked) and NAS script results
 config/allowed-cars.txt
+*-result.txt
+lyrics-check.log
