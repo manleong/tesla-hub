@@ -1,10 +1,10 @@
 #!/bin/sh
-# Registers the Fleet domain (TESLA_FLEET_DOMAIN in the container, default car.example.com) with Tesla. Run ONCE, as root, AFTER the lyrics container was
+# Registers the Fleet domain (TESLA_FLEET_DOMAIN in the container) with Tesla. Run ONCE, as root, AFTER the lyrics container was
 # rebuilt with the Fleet build and make-tesla-key.sh + deploy/add-lyrics-address.sh both said OK:
-#   sh "/volume1/personal/Docker Project/tesla-hub/deploy/register-tesla-domain.sh"
+#   sh "/volume1/<share>/<folder>/tesla-hub/deploy/register-tesla-domain.sh"
 # The client secret is read inside the container and never printed. No token is written anywhere.
 # Result: register-tesla-domain-result.txt in the project folder.
-D="${TESLA_HUB_DIR:-/volume1/personal/Docker Project/tesla-hub}"
+D="${TESLA_HUB_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"   # project folder = parent of deploy/
 CT=tesla-hub-lyrics
 PUB="$D/config/tesla/com.tesla.3p.public-key.pem"
 R="$D/register-tesla-domain-result.txt"
@@ -19,8 +19,8 @@ stop() { say "FAILED: $1"; [ -n "$2" ] && say "HINT: $2"; say "RESULT: FAILED"; 
 say "OK: container $CT running"
 # The domain and redirect URI the app runs with (no secret is read here)
 DOMAIN=$($DK exec "$CT" printenv TESLA_FLEET_DOMAIN 2>/dev/null | tr -d '\r' | tr 'A-Z' 'a-z')
-DOMAIN=${DOMAIN:-car.example.com}
-case "$DOMAIN" in *[!a-z0-9.-]*) stop "TESLA_FLEET_DOMAIN looks wrong: $DOMAIN" "Set TESLA_FLEET_DOMAIN=car.example.com in .env, rebuild." ;; esac
+[ -n "$DOMAIN" ] || stop "TESLA_FLEET_DOMAIN is not set in the container" "Set TESLA_FLEET_DOMAIN=<your Fleet domain> in .env, rebuild."
+case "$DOMAIN" in *[!a-z0-9.-]*) stop "TESLA_FLEET_DOMAIN looks wrong: $DOMAIN" "Set TESLA_FLEET_DOMAIN=<host name only, e.g. car.example.com> in .env, rebuild." ;; esac
 RU=$($DK exec "$CT" printenv TESLA_REDIRECT_URI 2>/dev/null | tr -d '\r')
 RU=${RU:-https://$DOMAIN/lyrics/}
 say "domain: $DOMAIN"

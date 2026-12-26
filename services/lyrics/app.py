@@ -49,6 +49,13 @@ def _env(name, default=""):
     return v if v not in (None, "") else default
 
 
+# Lyric lookups: User-Agent sent to the lyric sites (LRCLIB asks for one that names the app), and the
+# Musixmatch switch. Musixmatch is reached with the desktop app's unofficial guest token, not an
+# official API key: set LYRICS_ENABLE_MUSIXMATCH=false to leave it out.
+LYRICS_USER_AGENT = _env("LYRICS_USER_AGENT", default="tesla-hub (+https://github.com/manleong/tesla-hub)")
+ENABLE_MUSIXMATCH = _env("LYRICS_ENABLE_MUSIXMATCH", default="true").strip().lower() not in ("0", "false", "no", "off")
+
+
 # Tesla API (Owner API or Fleet API host). Tokens are never configured here: each phone sign-in
 # stores its own account's tokens (see "Devices, accounts and the Tesla call budget").
 API_HOST = _env("TESLA_API_HOST", default="https://owner-api.teslamotors.com")
@@ -83,11 +90,12 @@ TESLA_CLIENT_SECRET = _env("TESLA_CLIENT_SECRET").strip()
 # The Fleet app's domain: its Allowed Origin is https://<domain>, the partner registration names it, and
 # the public key must stay hosted on it. Other hosts (e.g. car.example.net) still get "Sign in with Tesla":
 # Tesla returns to the domain's redirect URI, and the phone is then sent back to the host it started on.
-TESLA_FLEET_DOMAIN = _env("TESLA_FLEET_DOMAIN", default="car.example.com").strip().lower()
+TESLA_FLEET_DOMAIN = _env("TESLA_FLEET_DOMAIN").strip().lower()   # "" = no Fleet app
 # One or more redirect URIs (comma or space separated), each registered in the Tesla app exactly as
-# written. Default https://<TESLA_FLEET_DOMAIN>/lyrics/. A phone uses the one on its own host if there is
+# written. Default https://<TESLA_FLEET_DOMAIN>/lyrics/ (none without a domain). A phone uses the one on its own host if there is
 # one, else the first.
-TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI", default="https://%s/lyrics/" % TESLA_FLEET_DOMAIN).strip()
+TESLA_REDIRECT_URI = _env("TESLA_REDIRECT_URI",
+                          default=("https://%s/lyrics/" % TESLA_FLEET_DOMAIN) if TESLA_FLEET_DOMAIN else "").strip()
 TESLA_SCOPE = _env("TESLA_SCOPE")
 # Accounts signed in through "Sign in with Tesla" (Fleet API) use these; pasted tokens keep API_HOST /
 # TESLA_TOKEN_URL above. Region: na = North America + Asia-Pacific (Singapore), eu = Europe/Middle East/Africa.
@@ -2294,7 +2302,7 @@ def title_matches(want, got):
 
 
 def fetch_lrclib(title, artist, duration):
-    headers = {"User-Agent": "tesla-hub-lyrics (+https://github.com/lyp04/tesla-hub)"}
+    headers = {"User-Agent": LYRICS_USER_AGENT}
     artists = artist_query_aliases(artist)
     for a in artists:
         if duration:
@@ -2324,13 +2332,13 @@ def fetch_lrclib(title, artist, duration):
 
 
 def fetch_lrclib_id(lid):
-    headers = {"User-Agent": "tesla-hub-lyrics (+https://github.com/lyp04/tesla-hub)"}
+    headers = {"User-Agent": LYRICS_USER_AGENT}
     _, txt = _http(f"https://lrclib.net/api/get/{urllib.parse.quote(str(lid), safe='')}", headers=headers, timeout=16)
     return json.loads(txt).get("syncedLyrics")
 
 
 def search_lrclib(title, artist, duration, limit=5):
-    headers = {"User-Agent": "tesla-hub-lyrics (+https://github.com/lyp04/tesla-hub)"}
+    headers = {"User-Agent": LYRICS_USER_AGENT}
     _, txt = _http("https://lrclib.net/api/search?" +
                    urllib.parse.urlencode({"q": f"{title} {artist}".strip()}), headers=headers, timeout=12)
     out = []
@@ -2572,7 +2580,7 @@ def _itunes_search(term, country, limit=8, timeout=6):
                                 "limit": limit, "lang": _ITUNES_LANG.get(country, "zh_CN")})
     try:
         _, txt = _http("https://itunes.apple.com/search?" + p,
-                       headers={"User-Agent": "tesla-hub-lyrics (+https://github.com/lyp04/tesla-hub)"}, timeout=timeout)
+                       headers={"User-Agent": LYRICS_USER_AGENT}, timeout=timeout)
         return json.loads(txt).get("results") or []
     except Exception:
         return []
@@ -3095,6 +3103,8 @@ def musixmatch_probe(title, artist, duration=None):
     Returns synced lyrics from the best lyric-bearing match; flags 'instrumental' only
     on a HIGH-confidence match (exact title + artist/duration) so a near-name miss
     (e.g. a different 'Summer') can't mislabel a real song as instrumental."""
+    if not ENABLE_MUSIXMATCH:
+        return "none", None
     try:
         s = _mxm_call("track.search", q_track=title, q_artist=artist or "",
                       page_size=12, s_track_rating="desc")
@@ -3154,7 +3164,7 @@ def _mxm_warmup():
         pass
 
 
-if os.environ.get("DISABLE_MXM_WARMUP") != "1":
+if ENABLE_MUSIXMATCH and os.environ.get("DISABLE_MXM_WARMUP") != "1":
     threading.Thread(target=_mxm_warmup, daemon=True).start()
 
 

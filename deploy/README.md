@@ -1,16 +1,28 @@
 # deploy/
 
-NAS scripts for tesla-hub. Run as root (DSM Task Scheduler, user-defined script, user root), in this order:
+Scripts for a Synology NAS (DSM 7.2). They run on the NAS as **root**, through DSM Task Scheduler
+(Control Panel > Task Scheduler > Create > Scheduled Task > User-defined script, user `root`,
+"Enabled" unticked, run by hand). Each one finds the project folder from its own location
+(the parent of `deploy/`), so the command is simply:
 
-| # | Script | When | Result |
-|---|---|---|---|
-| 1 | `make-tesla-key.sh` | once, before the Fleet rebuild | `make-tesla-key-result.txt` |
-| 2 | `add-lyrics-address.sh` | after each rebuild of lyrics | `lyrics-check.log` |
-| 3 | `register-tesla-domain.sh` | once, after 2 shows `Tesla public key (car.example.com): OK` | `register-tesla-domain-result.txt` |
+```sh
+sh "/volume1/<share>/<folder>/tesla-hub/deploy/<script>.sh"
+```
 
-The Fleet domain is `TESLA_FLEET_DOMAIN` in `.env` (default `car.example.com`); script 3 registers it and checks
-the key there. Script 2 serves the key on car.example.com and car.example.net.
-Result files are written to the project folder (`/volume1/personal/Docker Project/tesla-hub`).
-`make-tesla-key.sh` never replaces an existing private key (`tesla-private/private-key.pem`); keep it out of git.
+| # | Script | When | Reads from `.env` | Result file (project folder) |
+|---|---|---|---|---|
+| 1 | `make-tesla-key.sh` | once, before the first Fleet build | nothing | `make-tesla-key-result.txt` |
+| 2 | `add-lyrics-address.sh` | after each rebuild and after every DSM update | `LYRICS_HOSTS`, `TESLA_FLEET_DOMAIN` | `lyrics-check.log` |
+| 3 | `register-tesla-domain.sh` | once, after 2 shows `Tesla public key (<domain>): OK` | the container's `TESLA_FLEET_DOMAIN`, `TESLA_REDIRECT_URI`, client id and secret | `register-tesla-domain-result.txt` |
 
-Examples (not scripts): `docker-compose.override.example.yml`, `nginx.conf.example`, `oauth2-proxy.cfg.example`.
+- `make-tesla-key.sh` never replaces an existing private key (`tesla-private/private-key.pem`).
+  It also removes DSM's ACL from `config/` so the container user (uid 10001) can read the public
+  key and `allowed-cars.txt`.
+- `add-lyrics-address.sh` writes `/usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf`, tests it with
+  `nginx -t` and puts the old file back if nginx rejects it. Undo:
+  `rm /usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf && nginx -s reload`.
+- `register-tesla-domain.sh` reads the client secret inside the container and never prints it.
+- `TESLA_HUB_DIR=/path` overrides the project folder for any of them.
+
+`nginx.conf.example` is for a plain Linux host with its own nginx; DSM does not need it.
+Full steps: [docs/SETUP-NAS.md](../docs/SETUP-NAS.md) and [docs/TESLA-FLEET.md](../docs/TESLA-FLEET.md).

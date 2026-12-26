@@ -175,6 +175,14 @@ def main():
     assert fetch.call_count == 2
     assert "lrclib:transient" not in app._candidate_usable_cache
 
+    # LYRICS_ENABLE_MUSIXMATCH=false: no Musixmatch request at all, the other sources still run
+    with mock.patch.object(app, "ENABLE_MUSIXMATCH", False), \
+         mock.patch.object(app, "_mxm_call", side_effect=AssertionError("Musixmatch called")) as mxm:
+        assert app.musixmatch_probe("Example Track", "Example Artist", 240) == ("none", None)
+        assert app.fetch_musixmatch("Example Track", "Example Artist", 240) is None
+    mxm.assert_not_called()
+    assert app.LYRICS_USER_AGENT and "lyp04" not in app.LYRICS_USER_AGENT
+
 
 if __name__ == "__main__":
     main()

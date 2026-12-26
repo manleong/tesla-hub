@@ -1,11 +1,11 @@
 #!/bin/sh
 # Makes the Tesla Fleet key pair for tesla-hub (FLEET-build.md steps 7-9). Run as root from DSM Task Scheduler:
-#   sh "/volume1/personal/Docker Project/tesla-hub/deploy/make-tesla-key.sh"
+#   sh "/volume1/<share>/<folder>/tesla-hub/deploy/make-tesla-key.sh"
 # Safe to run again: an existing private key is NEVER replaced; the public key is re-made from it.
 # Private key: tesla-private/private-key.pem (700/600, root only). Never share it, never put it in config/ or git.
 # Public key:  config/tesla/com.tesla.3p.public-key.pem (644), served by the app at /.well-known/appspecific/.
 # Result: make-tesla-key-result.txt in the project folder (no private key data in it).
-D="${TESLA_HUB_DIR:-/volume1/personal/Docker Project/tesla-hub}"
+D="${TESLA_HUB_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"   # project folder = parent of deploy/
 PRIV="$D/tesla-private/private-key.pem"
 PUB="$D/config/tesla/com.tesla.3p.public-key.pem"
 R="$D/make-tesla-key-result.txt"

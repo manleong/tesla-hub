@@ -1,10 +1,37 @@
 #!/bin/sh
-# Puts /lyrics back on car.example.net (primary), car.example.com and car.example.org, plus the Tesla Fleet
-# public key path at the domain root of car.example.com (the Fleet domain) and car.example.net. Run as root, only when it stops working or after an update of this script.
+# Synology DSM: puts /lyrics/ on your host names in DSM's own nginx, plus the Tesla Fleet public key path at the
+# domain root of the Fleet domain and the primary host. Run as root (DSM Task Scheduler, user-defined script):
+#   sh "/volume1/<share>/<folder>/tesla-hub/deploy/add-lyrics-address.sh"
+# Run it after each DSM update (DSM rewrites nginx and drops this rule) and after an update of this script.
+# Host names come from the project .env (never from this file):
+#   LYRICS_HOSTS=car.example.net car.example.com     space separated; the first one is the primary
+#   TESLA_FLEET_DOMAIN=car.example.com                optional; gets the public key path too
+# Result: lyrics-check.log in the project folder (appended).
 # Undo: rm /usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf && nginx -s reload (or copy the .bak back)
+P="${TESLA_HUB_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"   # project folder = parent of deploy/
 C=/usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf
-LOG="/volume1/personal/Docker Project/tesla-hub/lyrics-check.log"
+LOG="$P/lyrics-check.log"
 say() { echo "$1"; echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG"; }
+# Value of KEY from .env (last line wins; quotes and CR removed). Only host names are read.
+envval() { [ -r "$P/.env" ] && sed -n "s/^$1=//p" "$P/.env" | tail -n 1 | tr -d "\r\"'"; }
+
+HOSTS=$(envval LYRICS_HOSTS | tr 'A-Z' 'a-z')
+FLEET=$(envval TESLA_FLEET_DOMAIN | tr 'A-Z' 'a-z')
+if [ -z "$HOSTS" ]; then
+    say "FAILED: LYRICS_HOSTS is not set in $P/.env"
+    say "HINT: add a line like  LYRICS_HOSTS=car.example.net car.example.com  (your host names, primary first)"
+    exit 1
+fi
+for H in $HOSTS $FLEET; do
+    case "$H" in *[!a-z0-9.-]*|.*|*..*) say "FAILED: host name looks wrong: $H"; exit 1 ;; esac
+done
+PRIMARY=${HOSTS%% *}
+# nginx regex of a host list: dots escaped, joined with |
+rx() { printf '%s\n' "$@" | awk 'NF && !s[$0]++' | sed 's/\./\\./g' | awk '{ o = o (NR > 1 ? "|" : "") $0 } END { print o }'; }
+ALL_RX=$(rx $HOSTS)
+KEY_HOSTS="$PRIMARY"; [ -n "$FLEET" ] && KEY_HOSTS="$FLEET $PRIMARY"
+KEY_RX=$(rx $KEY_HOSTS)
+
 # Start the app if it is not answering
 DK=docker; [ -x /usr/local/bin/docker ] && DK=/usr/local/bin/docker
 health() { curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8475/healthz; }
@@ -23,26 +50,25 @@ fi
 # Wanted rule. An older rule file (other host list) is replaced; the old one is kept as .bak
 # and put back if nginx -t rejects the new one.
 WANT=$(mktemp)
-cat > "$WANT" <<'EOF'
+cat > "$WANT" <<EOF
 location = /lyrics {
-    if ($host !~* ^car.example.(net|com|org)$) { return 404; }
-    return 301 https://$host/lyrics/;
+    if (\$host !~* ^($ALL_RX)\$) { return 404; }
+    return 301 https://\$host/lyrics/;
 }
-# Tesla Fleet API partner public key: Tesla reads it from the domain root of the app's Allowed Origin
-# (car.example.com); kept on car.example.net too.
+# Tesla Fleet API partner public key: Tesla reads it from the domain root of the app's Allowed Origin.
 location = /.well-known/appspecific/com.tesla.3p.public-key.pem {
-    if ($host !~* ^car.example.(com|net)$) { return 404; }
+    if (\$host !~* ^($KEY_RX)\$) { return 404; }
     proxy_pass http://127.0.0.1:8475/.well-known/appspecific/com.tesla.3p.public-key.pem;
-    proxy_set_header Host $host;
+    proxy_set_header Host \$host;
 }
 location ^~ /lyrics/ {
-    if ($host !~* ^car.example.(net|com|org)$) { return 404; }
-    if ($scheme != "https") { return 301 https://$host$request_uri; }
+    if (\$host !~* ^($ALL_RX)\$) { return 404; }
+    if (\$scheme != "https") { return 301 https://\$host\$request_uri; }
     proxy_pass http://127.0.0.1:8475/;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host \$host;
     proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-For \$remote_addr;
     proxy_read_timeout 60s;
 }
 EOF
@@ -63,12 +89,12 @@ fi
 nginx -s reload >/dev/null 2>&1 || synosystemctl reload nginx >/dev/null 2>&1
 sleep 3
 A=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8475/healthz)
-W=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve car.example.net:443:127.0.0.1 https://car.example.net/lyrics/)
 [ "$A" = 200 ] && say "App: OK" || say "App: NOT RUNNING - start tesla-hub in Container Manager"
-[ "$W" = 200 ] && say "/lyrics (ddns.net primary): OK" || say "/lyrics (ddns.net): NOT WORKING (code $W)"
-W2=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve car.example.com:443:127.0.0.1 https://car.example.com/lyrics/)
-[ "$W2" = 200 ] && say "/lyrics (duckdns.org): OK" || say "/lyrics (duckdns.org): NOT WORKING (code $W2)"
-for H in car.example.com car.example.net; do
-    K=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve $H:443:127.0.0.1 https://$H/.well-known/appspecific/com.tesla.3p.public-key.pem)
+for H in $HOSTS; do
+    W=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve "$H:443:127.0.0.1" "https://$H/lyrics/")
+    [ "$W" = 200 ] && say "/lyrics ($H): OK" || say "/lyrics ($H): NOT WORKING (code $W)"
+done
+for H in $KEY_HOSTS; do
+    K=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve "$H:443:127.0.0.1" "https://$H/.well-known/appspecific/com.tesla.3p.public-key.pem")
     [ "$K" = 200 ] && say "Tesla public key ($H): OK" || say "Tesla public key ($H): NOT SERVED (code $K; 404 = the app cannot read config/tesla/com.tesla.3p.public-key.pem: run deploy/make-tesla-key.sh)"
 done

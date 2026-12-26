@@ -1,14 +1,12 @@
-# tesla-hub: synced lyrics and a bilibili mirror for the Tesla in-car browser.
+# tesla-hub: synced lyrics for the Tesla in-car browser.
 #
-#   cp .env.example .env        # then fill it in
-#   docker compose up -d --build                    # lyrics only (the default)
-#   docker compose --profile bili up -d --build     # lyrics + the bilibili mirror
+#   cp .env.example .env        # then fill it in (see README.md)
+#   docker compose up -d --build
 #
-# Both services listen on BIND_ADDR (127.0.0.1 by default). Lyrics only, on a public port:
-#   BIND_ADDR=0.0.0.0 docker compose up -d --build lyrics   (put HTTPS in front; see README)
-# The mirror has no login of its own: publish it only through an authenticating proxy (deploy/).
-# The in-car menu (services/menu/) is a static page served by that reverse proxy.
-# Host-specific additions (e.g. an oauth2-proxy) belong in docker-compose.override.yml.
+# Synology DSM: Container Manager > Project > Create, path = this folder; it uses this file as is.
+# The service listens on BIND_ADDR (127.0.0.1 by default); put an HTTPS reverse proxy in front.
+# A future service goes in services/<name>/ with its own block below (build: ./services/<name>).
+# Host-specific additions belong in docker-compose.override.yml (git-ignored).
 name: tesla-hub
 
 x-hardening: &hardening
@@ -43,7 +41,7 @@ services:
       TESLA_REDIRECT_URI: ${TESLA_REDIRECT_URI:-}
       TESLA_SCOPE: ${TESLA_SCOPE:-}
       TESLA_FLEET_REGION: ${TESLA_FLEET_REGION:-na}
-      TESLA_FLEET_DOMAIN: ${TESLA_FLEET_DOMAIN:-car.example.com}
+      TESLA_FLEET_DOMAIN: ${TESLA_FLEET_DOMAIN:-}
       TESLA_PUBLIC_KEY_FILE: ${TESLA_PUBLIC_KEY_FILE:-/config/tesla/com.tesla.3p.public-key.pem}
       TOKEN_PAGE_PIN: ${TOKEN_PAGE_PIN:-}
       LYRICS_LOGIN: ${LYRICS_LOGIN:-on}
@@ -56,6 +54,8 @@ services:
       REPORT_GITHUB_REPO: ${REPORT_GITHUB_REPO:-}
       REPORT_GITHUB_TOKEN: ${REPORT_GITHUB_TOKEN:-}
       REPORT_GITHUB_LABEL: ${REPORT_GITHUB_LABEL:-lyrics-mismatch}
+      LYRICS_ENABLE_MUSIXMATCH: ${LYRICS_ENABLE_MUSIXMATCH:-true}
+      LYRICS_USER_AGENT: ${LYRICS_USER_AGENT:-}
     volumes:
       - ${LYRICS_DATA_DIR:-./data/lyrics}:/data   # Synology: an absolute path outside the share, see docs/SETUP-NAS.md
       - ./config:/config:ro        # allowed-cars.txt, see README; must be readable by uid 10001
@@ -73,30 +73,3 @@ services:
       retries: 3
       start_period: 20s
 
-  bili:
-    <<: *hardening
-    build: ./services/bili
-    profiles: [bili]          # optional; not started by a plain `docker compose up`
-    image: tesla-hub-bili:latest
-    container_name: tesla-hub-bili
-    user: "10002:10002"
-    environment:
-      DATA_DIR: /data
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      MENU_URL: ${MENU_URL:-}
-      LOCAL_COOKIES: ${LOCAL_COOKIES:-_oauth2_proxy}
-      UPSTREAM_LANG: ${UPSTREAM_LANG:-zh-CN,zh;q=0.9}
-    volumes:
-      - ./data/bili:/data
-    tmpfs:
-      - /tmp
-    ports:
-      - "${BIND_ADDR:-127.0.0.1}:${BILI_PORT:-8490}:8080"
-    mem_limit: 768m
-    pids_limit: 128
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/__bili/healthz', timeout=3)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s

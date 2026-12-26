@@ -208,8 +208,9 @@ def test_missing_env_hides_the_button():
     with mock.patch.multiple(app, TESLA_CLIENT_ID=FLEET["TESLA_CLIENT_ID"], TESLA_CLIENT_SECRET="",
                              TESLA_REDIRECT_URI=REDIRECT):                  # client id but no secret: off
         assert not app._fleet_login()
-    # defaults: the Fleet domain is duckdns and the redirect URI follows it
-    assert app.TESLA_FLEET_DOMAIN == "car.example.com" and app.TESLA_REDIRECT_URI == REDIRECT
+    # defaults: no Fleet domain and no redirect URI unless .env sets them (host names live only in .env)
+    if not os.environ.get("TESLA_FLEET_DOMAIN") and not os.environ.get("TESLA_REDIRECT_URI"):
+        assert app.TESLA_FLEET_DOMAIN == "" and app.TESLA_REDIRECT_URI == ""
 
 
 def test_cross_host_sign_in_from_a_ddns_car_screen():
