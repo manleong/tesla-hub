@@ -306,7 +306,8 @@ tesla-hub/
 ├── CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md
 ```
 
-Not included: the upstream in-car menu (it remains in lyp04's history).
+Not included: the upstream in-car menu, browser test harness and oauth2/nginx examples; see
+[docs/UPSTREAM-EXTRAS.md](docs/UPSTREAM-EXTRAS.md) to read them from history at `fa6e667`.
 New features go into `services/<name>/` with their own compose block.
 
 ## Development
