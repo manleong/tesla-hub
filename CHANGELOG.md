@@ -7,6 +7,15 @@ All notable changes to this project. Dates are UTC+8.
 ### Changed (owner feedback after car test 1)
 - Live is not offered with Fleet sign-in: the greyed **Live (!)** chip and its explanation are gone, and
   the mode button cycles Song end and Manual. Pasted-token screens keep Live.
+- Fine-tune and global delay: **+ now shows lyrics earlier** (lyrics behind the song), minus later (lyrics
+  ahead). It was the other way round. Saved values keep their effect and are shown with the new sign.
+- Press and hold minus or plus to repeat in 1 s then 2 s steps; a tap is still 0.5 s.
+- Car song position now includes its age (slow Tesla call or cached reply), so lyrics no longer start
+  that much behind.
+- Global delay now also moves searched lyrics. With no song the bar shows 0.0s, not the last song's value.
+- A long status note wraps instead of pushing the bottom bar off a narrow screen.
+- Fine-tune reset: tap the value between the minus and plus buttons to go back to 0.0s. A reset icon
+  shows above it when the offset is not 0.0.
 - Phone step 2: no standing redirect URI help (an `error=` answer from Tesla still names the exact URI)
   and no step number badges.
 

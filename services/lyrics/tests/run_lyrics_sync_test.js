@@ -151,7 +151,7 @@ async function runBrowserIntegration() {
   run(`
     base={elapsed:19.8,at:performance.now()/1000,playing:false}; curOffset=0; curIdx=1;
     document.getElementById("scroll").children[1].classList.add("cur");
-    document.getElementById("op").onclick(); tick();
+    document.getElementById("om").onclick(); tick();
   `);
   assert.equal(run("curIdx"), 0);
 
@@ -770,28 +770,51 @@ async function runCarFixTests() {
   run('setAlign("diagonal")');
   assert.equal(store["tesla-hub:align"], "center", "an unknown value is ignored");
 
-  // 4a. Car lyric: at 10.0 s (+0.6 s lead) line "car a"; fine-tune -3 s (6 taps) -> 13.6 s -> "car b".
+  // 4a. Car lyric: at 10.0 s (+0.6 s lead) line "car a"; fine-tune +3 s (6 taps) -> 13.6 s -> "car b".
   await page.context.poll(); await settle(); await settle();
   run("tick()");
   assert.equal(run("lyrics[curIdx][1]"), "car a");
-  for (let i = 0; i < 6; i += 1) el("om").onclick();
-  assert.equal(el("off").textContent, "-3.0s", "the display shows the offset in use");
-  run("tick()");
-  assert.equal(run("lyrics[curIdx][1]"), "car b", "-3 s shows a later line now");
-  assert.equal(JSON.parse(store['tesla-nowplaying:prefs:v1:car song|x']).offset, -3, "saved per song");
   for (let i = 0; i < 6; i += 1) el("op").onclick();
+  assert.equal(el("off").textContent, "+3.0s", "the display shows the offset in use");
+  run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "car b", "+3 s shows a later line now");
+  assert.equal(JSON.parse(store['tesla-nowplaying:prefs:v1:car song|x']).offset, -3, "saved per song");
+  for (let i = 0; i < 6; i += 1) el("om").onclick();
   run("tick()");
   assert.equal(run("lyrics[curIdx][1]"), "car a", "back to 0 s rewinds to the earlier line");
 
-  // 4b. Searched lyric: local timer at 1.0 s -> "line one"; -3 s -> 4.0 s -> "line three".
+  // Reset: +10 s -> one tap -> 0.0s, the earlier line is back and the saved offset is cleared.
+  const reset = () => {
+    for (let i = 0; i < 40; i += 1) el("op").onclick();   // clamped at +10 s
+    assert.equal(el("off").textContent, "+10.0s");
+    assert.equal(el("oz").disabled, false, "reset is on when the offset is not 0");
+    run("tick()");
+    el("oz").onclick();
+    run("tick()");
+    assert.equal(el("off").textContent, "0.0s");
+    assert.equal(el("oz").disabled, true);
+  };
+  reset();
+  assert.equal(run("lyrics[curIdx][1]"), "car a");
+  assert.equal(store['tesla-nowplaying:prefs:v1:car song|x'], undefined, "saved offset cleared");
+
+  // 4b. Searched lyric: local timer at 1.0 s -> "line one"; +3 s -> 4.0 s -> "line three".
   await page.context.searchPick({title: "Song", artist: "Band", id: "lrclib:1", duration: 200});
   el("splay").onclick(); page.advance(1000); run("tick()");
   assert.equal(run("lyrics[curIdx][1]"), "line one");
-  for (let i = 0; i < 6; i += 1) el("om").onclick();
-  assert.equal(el("off").textContent, "-3.0s");
+  for (let i = 0; i < 6; i += 1) el("op").onclick();
+  assert.equal(el("off").textContent, "+3.0s");
   run("tick()");
-  assert.equal(run("lyrics[curIdx][1]"), "line three", "-3 s moves the searched lyric too");
+  assert.equal(run("lyrics[curIdx][1]"), "line three", "+3 s moves the searched lyric too");
   assert.equal(JSON.parse(store["tesla-nowplaying:prefs:v1:song|band"]).offset, -3, "saved per searched song");
+
+  reset();
+  assert.equal(run("lyrics[curIdx][1]"), "line one", "reset moves the searched lyric back");
+  assert.equal(JSON.parse(store["tesla-nowplaying:prefs:v1:song|band"] || '{"offset":0}').offset, 0);
+  for (const [lang, name] of [["en", "Reset fine-tune"], ["zh", "重置微调"]]) {
+    assert.equal(makeUiPage({stored: lang, routes: {}}).run('t("bar.reset")'), name);
+  }
+  for (let i = 0; i < 6; i += 1) el("op").onclick();
 
   // 5a. Lyric sources while a searched lyric plays: lists the versions; picking one loads it, timer kept.
   el("srcbtn").onclick(); await settle(); await settle();

@@ -1032,6 +1032,9 @@ def _state_reply(dev, data, status=200, **extra):
     """State answers carry the Tesla call counters; errors stay a bare {ok, error}."""
     if not data.get("ok"):
         return jsonify(data), status
+    # "age": seconds since Tesla read the position, so the page can move "elapsed" up to now (slow call, cached reply)
+    if "ts" in data:
+        extra["age"] = round(max(0.0, time.time() - data["ts"]), 3)
     return jsonify({**data, **extra, "calls": _call_stats(dev)}), status
 
 
@@ -1068,8 +1071,10 @@ def api_state():
 
     try:
         path = f"/api/1/vehicles/{vin}/vehicle_data?endpoints=" + urllib.parse.quote("vehicle_state")
+        asked = time.time()
         try:
             _, txt = _acct_get(dev, acct, path)
+            answered = time.time()
         except urllib.error.HTTPError as e:
             if e.code in (408, 405):  # asleep / unavailable
                 return _state_reply(dev, _store_state(dev, {"ok": True, "online": False}))
@@ -1088,7 +1093,7 @@ def api_state():
             "source": mi.get("now_playing_source") or "",
             "elapsed": (mi.get("now_playing_elapsed") or 0) / 1000.0,
             "duration": (mi.get("now_playing_duration") or 0) / 1000.0,
-            "ts": time.time(),
+            "ts": (asked + answered) / 2,       # Tesla sampled "elapsed" somewhere inside the call
         }))
     except CallCapReached as cap:
         if cached is not None:

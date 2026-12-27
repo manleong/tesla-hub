@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse as up
 from unittest import mock
@@ -297,6 +298,23 @@ def _fleet_screen(fake, sub):
     assert ph.get("/?code=%s&state=%s" % (code, state)).status_code == 302
     assert ph.post("/api/phone/cars", json={"sid": c["sid"]}).get_json()["chosen"]
     return car
+
+
+def test_state_reports_how_old_the_position_is():
+    """A slow Tesla call and a cached reply both say the age of "elapsed", in real time."""
+    fresh()
+    fake = FakeFleet().add("lee", [(vin(5), "Y")])
+    with Patched(fake, STATE_TTL=30.0):
+        car = _fleet_screen(fake, "lee")
+
+        def slow(*a, **k):
+            time.sleep(0.6)
+            return fake.http(*a, **k)
+        with mock.patch.object(app, "_http", side_effect=slow):
+            first = car.get("/api/state").get_json()
+        assert 0.25 <= first["age"] < 1.5, first          # half of the 0.6 s call
+        time.sleep(1.0)
+        assert car.get("/api/state").get_json()["age"] >= first["age"] + 0.9   # cached reply is older
 
 
 def test_spend_cap_warns_stops_survives_restart_and_resets_next_month():

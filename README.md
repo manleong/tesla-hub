@@ -220,6 +220,10 @@ Read modes (button in the bottom bar): **Song end** (default; two reads per song
 (reads only on **Sync**), **Live** (every few seconds; not offered with Fleet sign-in). After a skip,
 press **Sync**.
 
+**Fine-tune** (bottom bar): **+** when the lyrics are **behind** the song, **minus** when they are
+**ahead**. A tap is 0.5 s; press and hold for 1 s then 2 s steps (up to 10 s). Tap the value to go back
+to 0.0s. It is saved per song. **Global delay** (in Lyrics info) works the same way for all songs.
+
 **Usage and spend.** The page shows the month's Tesla calls and what remains under the tightest
 cap. With a Fleet app, an amber banner appears at 80 % of `TESLA_MAX_CALLS_PER_MONTH` and calls stop
 at the cap until the 1st of the month (UTC). `GET /lyrics/api/usage` returns the numbers and an

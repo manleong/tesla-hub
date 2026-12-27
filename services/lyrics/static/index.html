@@ -63,6 +63,7 @@ body{background:var(--page-bg);color:var(--fg);
 #ctl .r1,#ctl .r2{display:flex;align-items:center;justify-content:center;flex-wrap:nowrap;gap:calc(var(--f)*.55)}
 #ctl .r2{gap:calc(var(--f)*1.0)}
 #ctl .lbl,#ctl .step{white-space:nowrap}button,#home{font:inherit}
+#ctl .r2{min-width:0;max-width:100%}#ctl #calls{white-space:normal;min-width:0;text-align:center}   /* a long note wraps, the stepper stays on screen */
 button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
 #home{position:absolute;left:calc(var(--f)*.8);top:calc(var(--f)*.45);display:inline-flex;align-items:center;justify-content:center;gap:calc(var(--f)*.35);
  height:var(--h);width:var(--home-w);padding:0;border-radius:14px;border:1px solid var(--button-border);background:var(--button-bg);
@@ -128,7 +129,11 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 .step button{width:var(--h);height:var(--h);border-radius:50%;border:1px solid var(--button-border);
  background:var(--button-bg);color:var(--fg);font-size:calc(var(--f)*1.5);cursor:pointer;line-height:1}
 .step button:active{background:var(--button-active)}
-#off,#goff{min-width:calc(var(--f)*3);text-align:center;font-variant-numeric:tabular-nums;color:var(--fg)}
+.step button{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#oz{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:auto;padding:0;
+ border:0;border-radius:14px;background:none;font-size:var(--f)}
+#oz:disabled{cursor:default;background:none}#oz:disabled svg{visibility:hidden}
+#off,#goff{min-width:calc(var(--f)*3.6);text-align:center;font-variant-numeric:tabular-nums;color:var(--fg)}
 .lbl{color:var(--label);font-size:calc(var(--f)*.9)}
 /* furigana ruby + per-line translation rendered inside each .ln */
 .ln ruby{ruby-position:over;-webkit-ruby-position:over;ruby-align:center}
@@ -230,7 +235,7 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
   <div class="r2"><span id="skipnote" class="lbl" data-i18n="bar.skipNote"></span>
   <span id="calls" class="lbl">API —</span>
   <span class="step"><span id="finelbl" class="lbl" data-i18n="bar.fine">Fine-tune</span>
-    <button id="om" data-i18n-aria="bar.earlier" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><span id="off">0.0s</span><button id="op" data-i18n-aria="bar.later" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+    <button id="om" data-i18n-aria="bar.later" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button id="oz" type="button" disabled data-i18n-aria="bar.reset" data-i18n-title="bar.reset" aria-label="Reset fine-tune" aria-describedby="off"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><span id="off">0.0s</span></button><button id="op" data-i18n-aria="bar.earlier" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
   </span></div>
 </div>
 <script>
@@ -306,10 +311,11 @@ const I18N={
   "bar.fine":"Fine-tune",
   "bar.earlier":"Show lyrics 0.5 s earlier",
   "bar.later":"Show lyrics 0.5 s later",
+  "bar.reset":"Reset fine-tune",
   "info.global":"Global delay",
   "info.globalEarlier":"All songs: 0.5 s earlier",
   "info.globalLater":"All songs: 0.5 s later",
-  "info.globalHint":"Applies to all songs. Tap the minus button if the lyrics run late.",
+  "info.globalHint":"Applies to all songs. Tap the plus button if the lyrics run late.",
   "info.report":"Wrong lyrics? Send a report",
   "info.head":"Lyrics match",
   "info.source":"Source: ",
@@ -426,10 +432,11 @@ const I18N={
   "bar.fine":"微调",
   "bar.earlier":"歌词提前 0.5 秒",
   "bar.later":"歌词推后 0.5 秒",
+  "bar.reset":"重置微调",
   "info.global":"全局延迟",
   "info.globalEarlier":"全局提前 0.5 秒",
   "info.globalLater":"全局推后 0.5 秒",
-  "info.globalHint":"对所有歌曲生效，歌词偏慢时请按减号按钮。",
+  "info.globalHint":"对所有歌曲生效，歌词偏慢时请按加号按钮。",
   "info.report":"歌词不对？提交反馈",
   "info.head":"歌词匹配信息",
   "info.source":"歌词源：",
@@ -525,8 +532,11 @@ let roman=[], showRoman=false;
 try{ showRoman = localStorage.getItem("tesla-hub:roman")==="1"; }catch(e){}
 let furigana=[], translations=[], showTrans=false, transLoading=false, transKey="";
 let curTitle="", curArtist="", curSource="auto", curOffset=0;
-// Added to every song on top of its own 微调 (saved on the server, same sign: + = later).
+// Added to every song on top of its own 微调 (saved on the server, same sign).
 let globalOffset=0;
+// Stored offsets: positive = lyrics later. Shown to the driver the other way round (+ = earlier, for lyrics that
+// run behind the song; minus for lyrics that run ahead), so saved values keep their effect.
+const fmtOffset=v=>(v<0?"+":v>0?"-":"")+Math.abs(v).toFixed(1)+"s";
 let lyricInfo={source:"—",found:false,lineCount:0,duration:0,title:"",artist:"",album:""};
 let candidates=[], candLoaded=false, candLoading=false, candError=false, candFilter="all";
 const $=id=>document.getElementById(id);
@@ -588,6 +598,7 @@ function clearCurrentSong(){
   songGeneration+=1; lyricRequestId+=1; candidateRequestId+=1;
   candLoading=false; candLoaded=false; candError=false; candFilter="all"; candidates=[]; renderCands();
   curKey=""; curTitle=""; curArtist=""; allowLyricRewind=false;
+  curOffset=0; updateCtl();   // no song: do not show the last song's fine-tune
 }
 
 async function poll(){
@@ -608,7 +619,8 @@ async function poll(){
       if(isStaleStateTimestamp(nextStateTs,lastStateTs)) return;
       const projectedElapsed=base.elapsed+(base.playing ? now-base.at : 0);
       st=d;
-      const anchorElapsed=validElapsed ? incomingElapsed : (sameSong ? projectedElapsed : 0);
+      const age=d.playing && +d.age>0 ? +d.age : 0;   // the position is this old by now
+      const anchorElapsed=validElapsed ? incomingElapsed+age : (sameSong ? projectedElapsed : 0);
       if(sameSong && shouldAllowLyricRewind(projectedElapsed,anchorElapsed,SEEK_BACK_S))
         allowLyricRewind=true;
       base={elapsed:anchorElapsed,at:now,playing:!!d.playing};
@@ -887,7 +899,7 @@ function tick(){
     const el=searchNow();
     if(srch.duration) $("barfill").style.width = (100*Math.min(el,srch.duration)/srch.duration)+"%";
     const tt=fmtTime(Math.floor(el)); if($("stime").textContent!==tt) $("stime").textContent=tt;
-    lyricTime=el-curOffset; canRewind=true;   // restart jumps back
+    lyricTime=el-curOffset-globalOffset; canRewind=true;   // restart jumps back
   } else if(st && lyrics.length){
     const shift = curOffset + globalOffset;
     let el = base.elapsed + (base.playing ? performance.now()/1000-base.at : 0) - shift;
@@ -913,8 +925,9 @@ function tick(){
 }
 
 function updateCtl(){
-  $("off").textContent = (curOffset>0?"+":"") + curOffset.toFixed(1) + "s";
-  if($("goff")) $("goff").textContent = (globalOffset>0?"+":"") + globalOffset.toFixed(1) + "s";
+  $("off").textContent = fmtOffset(curOffset);
+  $("oz").disabled = !curOffset;   // the value is the reset button; its icon keeps its space
+  if($("goff")) $("goff").textContent = fmtOffset(globalOffset);
   updateInfo();
 }
 
@@ -922,7 +935,7 @@ function infoSkeleton(){
   if(!$("infopanel") || $("infohead")) return;
   $("infopanel").innerHTML = `<div id="infohead"></div>`+
     `<div id="gstep"><div class="row step"><span class="lbl">${esc(t("info.global"))}</span>`+
-    `<button id="gm" aria-label="${esc(t("info.globalEarlier"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><span id="goff">${(globalOffset>0?"+":"") + globalOffset.toFixed(1)}s</span><button id="gp" aria-label="${esc(t("info.globalLater"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button></div>`+
+    `<button id="gm" aria-label="${esc(t("info.globalLater"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><span id="goff">${fmtOffset(globalOffset)}</span><button id="gp" aria-label="${esc(t("info.globalEarlier"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button></div>`+
     `<div class="hint">${esc(t("info.globalHint"))}</div></div>`+
     (REPORTS_ENABLED && !MOCK ? `<button id="reportbtn">${esc(t("info.report"))}</button><div id="reportmsg"></div>` : "");
   refreshMe();
@@ -969,7 +982,7 @@ function updateInfo(){
     `<span class="dim">${esc(t("info.album"))}</span>${esc(lyricInfo.album||'—')}<br>`+
     `<span class="dim">${esc(t("info.duration"))}</span>${fmtTime(lyricInfo.duration)}<br>`+
     `<span class="dim">${esc(t("info.lines"))}</span>${lyricInfo.lineCount||0}<br>`+
-    `<span class="dim">${esc(t("info.offset"))}</span>${(curOffset>0?"+":"") + curOffset.toFixed(1)}s`;
+    `<span class="dim">${esc(t("info.offset"))}</span>${fmtOffset(curOffset)}`;
 }
 
 // candidate-source popup (#srcpanel) — rebuilt only on load/filter/select (NOT every
@@ -1015,15 +1028,28 @@ $("menupanel").onclick=e=>{ const b=e.target.closest("button"); if(!b) return;
   if(b.id==="swcar"){ closeMenu(); showCars(); } else if(b.id==="signout"){ closeMenu(); signOut(); }
   else if(b.id==="connect"){ closeMenu(); connectTesla(); } };
 document.addEventListener("click",e=>{ if(!e.target.closest("#home,#menupanel")) closeMenu(); if(!e.target.closest(".info")){ if($("infopanel"))$("infopanel").classList.remove("show"); if($("srcpanel"))$("srcpanel").classList.remove("show"); } });
-$("om").onclick=()=>{ curOffset=Math.max(-10,Math.round((curOffset-STEP)*10)/10); allowLyricRewind=true; updateCtl(); savePrefs(); };
-$("op").onclick=()=>{ curOffset=Math.min(10,Math.round((curOffset+STEP)*10)/10); allowLyricRewind=true; updateCtl(); savePrefs(); };
+$("oz").onclick=()=>{ curOffset=0; allowLyricRewind=true; updateCtl(); savePrefs(); };
+// Tap = one step (0.5 s); press and hold repeats in 1 s steps, then 2 s steps.
+function holdRepeat(btn,step){
+  let timer=null, held=false;
+  const stop=()=>clearTimeout(timer);
+  btn.onpointerdown=e=>{ if(e.button) return; stop(); held=false; let n=0;
+    const again=()=>{ held=true; step(++n<4 ? 2 : 4); timer=setTimeout(again,350); };
+    timer=setTimeout(again,450); };
+  btn.onpointerup=btn.onpointerleave=btn.onpointercancel=stop;
+  btn.onclick=()=>{ if(held){ held=false; return; } step(1); };
+  btn.oncontextmenu=e=>e.preventDefault();
+}
+function nudge(d){ curOffset=Math.max(-10,Math.min(10,Math.round((curOffset+d)*10)/10)); allowLyricRewind=true; updateCtl(); savePrefs(); }
+holdRepeat($("om"),n=>nudge(n*STEP));    // minus: lyrics later (they run ahead of the song)
+holdRepeat($("op"),n=>nudge(-n*STEP));   // plus: lyrics earlier (they run behind the song)
 function setGlobalOffset(v){
   globalOffset=Math.max(-5,Math.min(5,Math.round(v*10)/10)); allowLyricRewind=true; updateCtl();
   fetch("api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({globalOffset})}).catch(()=>{});
 }
 $("infopanel").onclick=e=>{
   const b=e.target.closest("button"); if(!b) return;
-  if(b.id==="gm") setGlobalOffset(globalOffset-STEP); else if(b.id==="gp") setGlobalOffset(globalOffset+STEP);
+  if(b.id==="gm") setGlobalOffset(globalOffset+STEP); else if(b.id==="gp") setGlobalOffset(globalOffset-STEP);
   else if(b.id==="reportbtn") sendReport(b);
 };
 // 「歌词不对」: the server files a GitHub issue (track, source, offset; nothing personal)
@@ -1033,7 +1059,7 @@ async function sendReport(btn){
   try{
     const r=await fetch("api/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
       title:curTitle, artist:curArtist, duration:+lyricInfo.duration||0, source:lyricInfo.source==="—"?"":String(lyricInfo.source||""),
-      found:!!lyricInfo.found, lineCount:+lyricInfo.lineCount||0, offset:Math.round((curOffset+globalOffset)*10)/10})});
+      found:!!lyricInfo.found, lineCount:+lyricInfo.lineCount||0, offset:-Math.round((curOffset+globalOffset)*10)/10})});
     const j=await r.json().catch(()=>({}));
     if(msg) msg.textContent = t(j.ok ? (j.duplicate ? "report.dup" : "report.ok") : (j.error==="too_many_reports" ? "report.tooMany" : "report.failed"));
   }catch(e){ if(msg) msg.textContent=t("report.failed"); }

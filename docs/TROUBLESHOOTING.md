@@ -14,6 +14,7 @@
 | `register-tesla-domain.sh`: HTTP 421 | wrong Fleet region | `TESLA_FLEET_REGION=eu` or `na`, rebuild, run again |
 | `register-tesla-domain.sh`: 412 "must match registered allowed origin" | portal Allowed Origin differs from `TESLA_FLEET_DOMAIN` | Fix the portal (origin without path), or the domain |
 | `register-tesla-domain.sh`: `step: token` 400/401 | wrong client id/secret, or grant type lacks machine-to-machine | Copy the secret again; grant type *Authorization Code and Machine-to-Machine* |
+| Lyrics are behind the song, or ahead of it | position lag, or the lyric version is timed differently | Behind: tap or hold **+**. Ahead: **minus**. Or pick another version under **Lyric sources** |
 | Tesla: `invalid_redirect_url` / "redirect_uri supplied is not registered" | `TESLA_REDIRECT_URI` differs from the portal Allowed Redirect URI | Make them identical, including the final `/` or its absence (recommended `https://<domain>/lyrics`), rebuild |
 | After Tesla sign-in: lyrics page instead of the car list, or `login_expired` | nginx `/lyrics` -> `/lyrics/` redirect dropped `?code=&state=` (old rule) | Run `deploy/add-lyrics-address.sh`; it must print `Tesla return /lyrics?code= (<host>): OK` |
 | No **Sign in with Tesla** button | `TESLA_CLIENT_ID` still `ownerapi`, or no secret / domain | Set the Fleet lines in `.env`, rebuild |
