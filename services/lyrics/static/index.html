@@ -234,7 +234,7 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
   </span>
   <button id="trbtn" class="tgl" style="display:none">Translate</button>
   <button id="rmbtn" class="tgl" style="display:none" data-i18n-aria="bar.roman" aria-label="Romanization">Aa</button>
-  <button id="modebtn" class="tgl" data-i18n-aria="bar.modeAria" aria-label="Read mode">Song end</button>
+  <button id="modebtn" class="tgl" data-i18n-aria="bar.modeAria" aria-label="Read mode">Auto</button>
   <button id="syncbtn" class="tgl" data-i18n="bar.sync">Sync</button>
   <a id="srchbtn" class="tgl" href="search" data-i18n-aria="bar.search" aria-label="Song search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></a></div>
   <div class="r2"><span id="skipnote" class="lbl" data-i18n="bar.skipNote"></span>
@@ -305,7 +305,7 @@ const I18N={
   "bar.translating":"Translating…",
   "bar.roman":"Romanization",
   "bar.modeAria":"Read mode",
-  "mode.songend":"Song end",
+  "mode.songend":"Auto",
   "mode.manual":"Manual",
   "mode.live":"Live (!)",
   "fleet.warn":"Tesla Fleet API: {n} of {cap} requests used this month (about US${usd}).",
@@ -426,7 +426,7 @@ const I18N={
   "bar.translating":"翻译中…",
   "bar.roman":"罗马音",
   "bar.modeAria":"读取模式",
-  "mode.songend":"歌尾",
+  "mode.songend":"自动",
   "mode.manual":"手动",
   "mode.live":"实时 (!)",
   "fleet.warn":"Tesla API：本月已用 {n}/{cap} 次请求（约 {usd} 美元）。",
@@ -1102,7 +1102,7 @@ if(themeMQ){ syncTheme(); (themeMQ.addEventListener||themeMQ.addListener).call(t
 // all while the page/tab is hidden. ---
 // Read modes, to keep Tesla API calls (and their cost) low:
 //   manual  — only the 同步 button calls the API; lyrics run on the local clock.
-//   songend — one call, then the next only when the song should have ended (default).
+//   songend — shown as Auto / 自动 (default): reads about 2 s after each song should end, plus one mid-song check.
 //   live    — the old polling every few seconds.
 const POLL_NEAR=3000, POLL_SOON=3000, POLL_MID=3000, POLL_IDLE=3000, NEAR_S=10, SOON_S=30;
 // songend = two reads per song: one check about a third of the way in (catches a skip, seek or
@@ -1111,7 +1111,7 @@ const POLL_NEAR=3000, POLL_SOON=3000, POLL_MID=3000, POLL_IDLE=3000, NEAR_S=10, 
 const SONG_END_PAD_S=2, SONG_END_MIN_MS=6000, VERIFY_FRAC=0.35, VERIFY_MIN_MS=8000;
 const MODES=["songend","manual","live"], MODE_LABEL={songend:"mode.songend",manual:"mode.manual",live:"mode.live"};   // I18N keys; note: live = about 1200 calls an hour
 let mode="songend";
-// The last chosen mode is kept on this screen; 歌尾 only when nothing is saved.
+// The last chosen mode is kept on this screen; 自动 only when nothing is saved.
 try{ const m=localStorage.getItem("tesla-hub:mode"); if(MODES.includes(m)) mode=m; }catch(e){}
 let pollTimer=null;
 function nextDelay(){
@@ -1136,7 +1136,7 @@ function scheduleNext(){ clearTimeout(pollTimer); const d=nextDelay(); if(d!=nul
 async function runPoll(){ await poll(); scheduleNext(); }
 // 同步 and its note only make sense in 手动.
 // Fleet API sign-in (paid per request): 实时/Live is not offered (not in the mode cycle), a saved Live falls back to
-// 歌尾, and the server's monthly Fleet count shows a banner at 80% and a stop message at the cap.
+// 自动, and the server's monthly Fleet count shows a banner at 80% and a stop message at the cap.
 function fleetOn(){ return !!(lastCalls && lastCalls.fleet); }
 function renderFleet(){
   if(fleetOn() && mode==="live") setMode("songend");
@@ -1156,7 +1156,7 @@ $("syncbtn").onclick=()=>{ clearTimeout(pollTimer); runPoll(); };
 applyI18n(); showMode(); renderCalls(); renderCands(); renderAcct(); showHint(...hintState); refreshMe();
 $("trbtn").textContent=t("bar.translate");
 requestAnimationFrame(tick); runPoll(); loadUsage();
-// Back from hidden: live polls at once; song-end re-plans (and calls only if the song is over).
+// Back from hidden: live polls at once; Auto re-plans (and calls only if the song is over).
 document.addEventListener("visibilitychange",()=>{ if(document.hidden) clearTimeout(pollTimer); else if(mode==="live") runPoll(); else scheduleNext(); });
 // Search overlay (intercepts the search button; search.html stays for direct access). The overlay is only for
 // typing and the result list: a picked result closes it and plays on the main screen (same #lines rendering,

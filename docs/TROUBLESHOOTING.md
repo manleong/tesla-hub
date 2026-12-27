@@ -20,7 +20,7 @@
 | No **Sign in with Tesla** button | `TESLA_CLIENT_ID` still `ownerapi`, or no secret / domain | Set the Fleet lines in `.env`, rebuild |
 | Car shows "monthly limit reached" | Fleet spend guard at `TESLA_MAX_CALLS_PER_MONTH` | Waits for the 1st (UTC); raise the cap only within your Tesla billing limit |
 | Car falls back to step 1 with a note | token expired and could not be renewed | Sign in again from the phone |
-| Lyrics stay on the old song after a skip | the page reads the car only at set points | Press **Sync**; Song-end mode re-reads a third into the song |
+| Lyrics stay on the old song after a skip | **Auto** reads the car only at set points: about 2 s after each new song starts, plus one check at about 35% of the song | Wait for the next read: the 35% check of the song that *was* playing if you skipped before it, otherwise that song's expected end. To correct at once, switch to **Manual** and press **Sync** |
 | No lyrics for a song | no source has synced lyrics that match | Pick another source in the info panel; see `docs/LYRICS-SOURCES.md` |
 | Container Manager: *NanoCPUs can not be set* | a `cpus:` limit in the compose file | Remove it (Synology kernels lack CFS quota) |
 | Container restarts; log: permission denied on `/data` | data folder not owned by uid 10001 | `install -d -m 700 -o 10001 -g 10001 <LYRICS_DATA_DIR>` as root |

@@ -485,7 +485,7 @@ async function runModeCallCounts() {
   assert.equal(await countStateCalls("songend", {hidden: true}), 1, "page hidden: the first read only, then silence");
   assert.ok(live > 1000, `live made only ${live} calls`);
   assert.equal(await countStateCalls("bogus"), songEnd, "unknown mode falls back to songend");
-  // The last chosen mode is kept across opens; 歌尾 only when nothing (or junk) is saved; 同步 only in 手动.
+  // The last chosen mode is kept across opens; 自动 only when nothing (or junk) is saved; 同步 only in 手动.
   for (const [saved, want, sync] of [["manual", "manual", ""], ["live", "live", "none"], ["songend", "songend", "none"],
                                      [null, "songend", "none"], ["bogus", "songend", "none"]]) {
     const result = {};
@@ -585,7 +585,7 @@ async function runLanguageTests() {
   const ariaIds = ["home", "rmbtn", "modebtn", "srchbtn", "om", "op", "srestart"];
   page.run("lastCalls={month:3,month_cap:4000,month_left:3997}; renderCalls();");
   const en = Object.fromEntries(bar.map((id) => [id, page.el(id).textContent]));
-  assert.deepEqual(en, {homelbl: "Menu", infobtn: "Lyrics info", srcbtn: "Lyric sources", modebtn: "Song end", syncbtn: "Sync",
+  assert.deepEqual(en, {homelbl: "Menu", infobtn: "Lyrics info", srcbtn: "Lyric sources", modebtn: "Auto", syncbtn: "Sync",
     skipnote: "After a song change or skip, tap Sync", finelbl: "Fine-tune", calls: "API this month 3/4000 · 3997 left"});
   for (const id of ariaIds) assert.ok(page.el(id).getAttribute("aria-label") && !CJK.test(page.el(id).getAttribute("aria-label")), `${id} aria-label in English`);
 
@@ -594,7 +594,7 @@ async function runLanguageTests() {
   assert.equal(page.store["tesla-hub:lang"], "zh");
   assert.equal(page.context.document.documentElement.lang, "zh-CN");
   const zh = Object.fromEntries(bar.map((id) => [id, page.el(id).textContent]));
-  assert.deepEqual(zh, {homelbl: "菜单", infobtn: "歌词信息", srcbtn: "可选歌词源", modebtn: "歌尾", syncbtn: "同步",
+  assert.deepEqual(zh, {homelbl: "菜单", infobtn: "歌词信息", srcbtn: "可选歌词源", modebtn: "自动", syncbtn: "同步",
     skipnote: "换歌或快进后按同步", finelbl: "微调", calls: "API 本月 3/4000 · 剩 3997"});
   for (const v of Object.values(zh)) assert.ok(!/[A-Za-z]{2,}/.test(v.replace(/\bAPI\b/, "")), `mixed label in zh: ${v}`);
   for (const id of ariaIds) assert.ok(!/[A-Za-z]{2,}/.test(page.el(id).getAttribute("aria-label")), `${id} aria-label in Chinese`);
@@ -851,11 +851,11 @@ async function runCarFixTests() {
   q.onkeydown({key: "Enter", preventDefault() {}});
   el("srchgo").onclick();
   assert.equal(run("searched"), 2, "Enter and the search button both search");
-  // Fleet screens: no Live element or explanation, the mode button cycles Song end and Manual only,
-  // and a saved Live falls back to Song end. Pasted-token screens keep Live. Both languages.
+  // Fleet screens: no Live element or explanation, the mode button cycles Auto and Manual only,
+  // and a saved Live falls back to Auto. Pasted-token screens keep Live. Both languages.
   const src = fs.readFileSync(path.join(__dirname, "..", "static", "index.html"), "utf8");
   assert.doesNotMatch(src, /livebtn|live\.fleetOff/);
-  for (const [lang, songend, manual, live] of [["en", "Song end", "Manual", "Live (!)"], ["zh", "歌尾", "手动", "实时 (!)"]]) {
+  for (const [lang, songend, manual, live] of [["en", "Auto", "Manual", "Live (!)"], ["zh", "自动", "手动", "实时 (!)"]]) {
     for (const fleet of [true, false]) {
       const p = makeUiPage({stored: lang, routes: {}});
       p.run(`setMode("live"); lastCalls={fleet:${fleet}}; renderFleet()`);

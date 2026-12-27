@@ -5,6 +5,8 @@ All notable changes to this project. Dates are UTC+8.
 ## [Unreleased] – 2026-12-27
 
 ### Changed (after the car test passed)
+- The default read mode is now called **Auto** (中文 **自动**). Only the name changed; a saved choice is kept.
+  README and troubleshooting now say when a skipped song is corrected.
 - The car name is shown in full when it fits: the menu popup is up to 560 px wide (was 380 px), and in
   the menu, Switch car and the phone car list only the name is ever cut short (ellipsis); the last 4
   VIN digits always show.
@@ -12,7 +14,7 @@ All notable changes to this project. Dates are UTC+8.
 
 ### Changed (owner feedback after car test 1)
 - Live is not offered with Fleet sign-in: the greyed **Live (!)** chip and its explanation are gone, and
-  the mode button cycles Song end and Manual. Pasted-token screens keep Live.
+  the mode button cycles Auto and Manual. Pasted-token screens keep Live.
 - Fine-tune and global delay: **+ now shows lyrics earlier** (lyrics behind the song), minus later (lyrics
   ahead). It was the other way round. Saved values keep their effect and are shown with the new sign.
 - Press and hold minus or plus to repeat in 1 s, 2 s, then 5 s steps; a tap is still 0.5 s.

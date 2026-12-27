@@ -231,15 +231,19 @@ Run `deploy/register-tesla-domain.sh` as root. `register-tesla-domain-result.txt
 
 | Control | What it does |
 |---|---|
-| Read mode **Song end** (default) | reads the car twice per song |
-| Read mode **Manual** | reads only when you press **Sync** |
-| Read mode **Live** | reads every few seconds; pasted tokens only, not Sign in with Tesla |
-| **Sync** | read now (press it after skipping a song) |
+| Read mode **Auto** (**自动**, default) | syncs about 2 seconds after each new song starts, plus one check at about 35% of the song (catches a skip or seek made early) |
+| Read mode **Manual** | only the **Sync** button reads |
+| Read mode **Live** | constant checking (token sign-in only) |
+| **Sync** | read now (shown in Manual) |
 | Search button | find lyrics by title and artist |
 | **Lyric sources** | pick another version |
 | **Lyrics info** | song details, global delay |
 | **−** / value / **+** | fine-tune later / reset / earlier |
 | **Menu** | Home, Switch car, Sign out, alignment, language |
+
+**After you skip a song** in Auto, the lyrics are corrected at the next scheduled read. If you skipped
+before the 35% check, that is the 35% check of the song that *was* playing. Otherwise it is that song's
+expected end. For a correction at once, switch to Manual and press **Sync**.
 
 ## Configuration
 
