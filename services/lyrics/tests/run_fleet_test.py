@@ -257,6 +257,42 @@ def test_cross_host_sign_in_from_a_ddns_car_screen():
         assert r.status_code == 302 and r.headers["Location"].startswith("https://%s/lyrics/phone?back=" % OTHER)
 
 
+def test_cross_host_return_with_and_without_final_slash():
+    """The owner's portal value is https://<host>/lyrics (no final slash). The cross-host return must still be
+    /lyrics/phone (it was /lyricsphone), and the slash form keeps working."""
+    for redirect in ("https://car.example.com/lyrics", REDIRECT):
+        fresh()
+        fake = FakeFleet().add("hana", [(vin(8), "Model 3")])
+        with Patched(fake, TESLA_REDIRECT_URI=redirect):
+            car, link = car_at_step2(OTHER)
+            ph, c = phone_confirm(link, OTHER)
+            assert dict(up.parse_qsl(up.urlsplit(c["url"]).query))["redirect_uri"] == redirect
+            code, state = fake.authorize(c["url"], "hana")
+            r = browser(HOST).get("/?code=%s&state=%s" % (code, state))
+            loc = r.headers.get("Location", "")
+            assert r.status_code == 302 and loc.startswith("https://%s/lyrics/phone?back=" % OTHER), (redirect, loc)
+            page = ph.get("/phone?" + up.urlsplit(loc).query).get_data(as_text=True)
+            assert "api/phone/cars" in page, redirect
+
+
+def test_tesla_error_and_phone_page_name_the_redirect_uri():
+    """Tesla's own error page (redirect_uri not registered) never returns; the phone page names the exact
+    value, and any other error= that does come back names it too. access_denied stays 'cancelled'."""
+    fresh()
+    fake = FakeFleet().add("ivy", [(vin(9), "Model Y")])
+    with Patched(fake):
+        car, link = car_at_step2()
+        page = browser().get("/phone?c=" + link["lid"]).get_data(as_text=True)
+        assert 'const REDIRECT="%s";' % REDIRECT in page
+        ph, c = phone_confirm(link)
+        r = ph.get("/?error=invalid_request&error_description=x&state=" + c["sid"])
+        body = r.get_data(as_text=True)
+        assert r.status_code == 400 and REDIRECT in body and "redirect_uri" in body and "cancelled" not in body
+    with mock.patch.object(app, "_http", side_effect=fake.http):          # Fleet off: nothing to name
+        car, link = car_at_step2()
+        assert 'const REDIRECT="";' in browser().get("/phone?c=" + link["lid"]).get_data(as_text=True)
+
+
 def _fleet_screen(fake, sub):
     car, link = car_at_step2()
     ph, c = phone_confirm(link)

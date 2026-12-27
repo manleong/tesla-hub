@@ -374,7 +374,7 @@ def _valid_source(source):
     if ":" not in source:
         return False
     provider, opaque_id = source.split(":", 1)
-    return (provider in {"lrclib", "netease", "kugou", "petitlyrics"}
+    return (provider in {"lrclib", "netease", "kugou", "petitlyrics", "musixmatch"}
             and ".." not in opaque_id
             and bool(re.fullmatch(r"[A-Za-z0-9._~+/=:-]{1,2030}", opaque_id)))
 
@@ -1343,8 +1343,9 @@ def _fleet_callback():
     if home and home != _request_host():
         # The phone started on another host (car screen on car.example.net): back to the same app path
         # there. `home` was stored at confirm time, so this request cannot steer it.
-        resp.headers["Location"] = "https://%s%sphone?back=%s" % (
-            home, urllib.parse.urlsplit(pending["redirect"]).path or "/", ticket)
+        # rstrip + "/": a redirect URI without the final slash (/lyrics) must still give /lyrics/phone.
+        resp.headers["Location"] = "https://%s%s/phone?back=%s" % (
+            home, urllib.parse.urlsplit(pending["redirect"]).path.rstrip("/"), ticket)
     else:
         resp.headers["Location"] = "phone?back=" + ticket  # relative: /lyrics/ -> /lyrics/phone
     return resp

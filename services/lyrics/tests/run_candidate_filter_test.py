@@ -175,6 +175,10 @@ def main():
     assert fetch.call_count == 2
     assert "lrclib:transient" not in app._candidate_usable_cache
 
+    typed_search_uses_every_source(client)
+    cjk_titles_ask_netease_first()
+    spacer_limits_calls()
+
     # LYRICS_ENABLE_MUSIXMATCH=false: no Musixmatch request at all, the other sources still run
     with mock.patch.object(app, "ENABLE_MUSIXMATCH", False), \
          mock.patch.object(app, "_mxm_call", side_effect=AssertionError("Musixmatch called")) as mxm:
@@ -184,5 +188,69 @@ def main():
     assert app.LYRICS_USER_AGENT and "lyp04" not in app.LYRICS_USER_AGENT
 
 
+def typed_search_uses_every_source(client):
+    """Song search page, title only (no artist, no duration): every source is asked at once, rows whose title
+    matches are kept from all of them, each named by its source. It used to show LRCLIB only, because the
+    identity gate wanted an artist or a duration for NetEase/KuGou/PetitLyrics."""
+    import time
+    good = "\n".join(f"[00:{i:02d}.00]line {i}" for i in range(5))
+
+    def row(src, sid, title="Example Track", artist="Some Singer"):
+        return {"id": f"{src}:{sid}", "source": src, "title": title, "artist": artist, "album": "", "duration": 200, "score": 70}
+
+    def slow(rows):
+        def fn(title, artist, duration, limit=5):
+            time.sleep(1.0)                       # each source takes 1 s: run one after another this is 5 s
+            return rows
+        return fn
+
+    app._candidate_usable_cache.clear()
+    with mock.patch.object(app, "recover_native_meta", lambda title, artist, duration: []), \
+         mock.patch.object(app, "search_lrclib", slow([row("lrclib", 1)])), \
+         mock.patch.object(app, "search_netease", slow([row("netease", 2), row("netease", 3, title="Other Song")])), \
+         mock.patch.object(app, "search_petitlyrics", slow([row("petitlyrics", 4)])), \
+         mock.patch.object(app, "search_kugou", slow([row("kugou", 5)])), \
+         mock.patch.object(app, "search_musixmatch", slow([row("musixmatch", 6)])), \
+         mock.patch.object(app, "fetch_lrclib_id", lambda i: good), \
+         mock.patch.object(app, "fetch_netease_id", lambda i: good), \
+         mock.patch.object(app, "fetch_petitlyrics_id", lambda i: good), \
+         mock.patch.object(app, "fetch_musixmatch_id", lambda i: good):
+        t0 = time.monotonic()
+        data = client.get("/api/search/candidates?title=Example+Track").get_json()
+        took = time.monotonic() - t0
+        got = sorted(c["id"] for c in data["candidates"])
+        assert got == ["lrclib:1", "musixmatch:6", "netease:2", "petitlyrics:4"], got   # KuGou: Chinese titles only
+        assert took < 3.0, f"sources asked one after another ({took:.1f} s)"
+        # the car's own picker keeps the strict rule: no artist and no duration -> only LRCLIB rows
+        data = client.get("/api/candidates?title=Example+Track").get_json()
+        assert [c["id"] for c in data["candidates"]] == ["lrclib:1"], data
+        # a picked Musixmatch version loads by its id
+        data = client.get("/api/lyrics?title=Example+Track&artist=Some+Singer&duration=200&source=musixmatch:6").get_json()
+        assert data["found"] and data["source"] == "musixmatch:6", data
+
+
+def cjk_titles_ask_netease_first():
+    """Gap 1 (docs/LYRICS-SOURCES.md): a CJK/kana/hangul title or artist asks NetEase before LRCLIB."""
+    lrc = {"lrclib": "[00:01.00]lrclib a\n[00:02.00]lrclib b\n[00:03.00]lrclib c\n[00:04.00]lrclib d",
+           "netease": "[00:01.00]netease a\n[00:02.00]netease b\n[00:03.00]netease c\n[00:04.00]netease d"}
+    fake = {name: (lambda n: (lambda t, a, d=None: lrc.get(n)))(name) for name in app.SOURCES}
+    with mock.patch.dict(app.SOURCES, fake), \
+         mock.patch.object(app, "musixmatch_probe", lambda t, a, d=None: ("none", None)), \
+         mock.patch.object(app, "recover_native_meta", lambda *a, **k: []):
+        for title, artist, want in (("孤独患者", "陈奕迅", "netease"), ("夜に駆ける", "YOASOBI", "netease"),
+                                    ("Lonely Patient", "陈奕迅", "netease"), ("Stay With Me", "Sam Smith", "lrclib")):
+            app._auto_cache.clear()
+            used, lines = app.get_lyrics(title, artist, 0, "auto")
+            assert used == want, (title, used)
+
+
+def spacer_limits_calls():
+    s = app._Spacer(2, 0.3)
+    assert s.take(0) and s.take(0) and not s.take(0), "a third call inside the window is refused"
+    assert s.take(1.0), "a slot frees up after the window"
+    assert app._netease_spacer.n == 5 and app._netease_spacer.window == 10.0
+
+
 if __name__ == "__main__":
+    app.ENABLE_MUSIXMATCH = False      # no real Musixmatch call from a test; the mocks above stand in
     main()
