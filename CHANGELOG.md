@@ -4,6 +4,12 @@ All notable changes to this project. Dates are UTC+8.
 
 ## [Unreleased] – 2026-12-27
 
+### Changed (owner feedback after car test 1)
+- Live is not offered with Fleet sign-in: the greyed **Live (!)** chip and its explanation are gone, and
+  the mode button cycles Song end and Manual. Pasted-token screens keep Live.
+- Phone step 2: no standing redirect URI help (an `error=` answer from Tesla still names the exact URI)
+  and no step number badges.
+
 ### Fixed (car test 1, branch `fix/car-test-1`)
 - Searched-lyric restart button showed an empty box in the car (U+27F2 not in the car's font). Every
   button icon is now inline SVG: restart, fine-tune and global delay -/+. `Live ⚠` is `Live (!)`,

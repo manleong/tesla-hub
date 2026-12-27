@@ -9,7 +9,6 @@ body{max-width:480px;margin:0 auto;padding:18px;line-height:1.5}
 h2{margin:6px 0 2px}
 .dim{opacity:.7;font-size:14px}
 .step{margin-top:18px}
-.step b.n{display:inline-block;width:1.6em;height:1.6em;line-height:1.6em;text-align:center;border-radius:50%;border:1px solid;margin-right:6px}
 input,textarea,button{width:100%;box-sizing:border-box;font-size:18px;padding:12px;border-radius:10px;margin-top:8px}
 input#code{text-align:center;letter-spacing:.35em;text-transform:uppercase;font-size:28px;font-weight:700}
 textarea{height:84px;font-size:14px;font-family:monospace}
@@ -32,7 +31,7 @@ button.car{text-align:left;font-weight:600}
 <p class="dim" id="intro" data-i18n="intro"></p>
 
 <div id="s1" class="step">
-  <div><b class="n">1</b><span id="t1" data-i18n="t1"></span></div>
+  <div id="t1" data-i18n="t1"></div>
   <div id="codeshow"></div>
   <div class="yn" id="yn"><button id="yes" data-i18n="yes"></button><button id="no" data-i18n="no"></button></div>
   <div id="typebox" hidden>
@@ -43,14 +42,12 @@ button.car{text-align:left;font-weight:600}
 <!-- Sign in with Tesla (Fleet API, OAuth code + PKCE). Shown when the server has the Fleet app set up, on
      every host: Tesla returns to the registered domain, which sends the phone back here. Token is the other way. -->
 <div id="s2" class="step" hidden>
-  <div><b class="n">2</b><span id="t2" data-i18n="t2"></span></div>
+  <div id="t2" data-i18n="t2"></div>
   <button id="go" disabled data-i18n="go"></button>
   <a id="link" hidden rel="noopener noreferrer" target="_blank"></a>
-  <!-- Tesla shows "redirect_uri is not registered" on its own page (it never comes back here), so the help sits under the button. -->
-  <p id="ruri" class="dim" hidden><span id="ruritxt"></span><br><code id="ruriv" style="word-break:break-all;user-select:all"></code></p>
 </div>
 <div id="s3" class="step" hidden>
-  <div><b class="n">3</b><span id="t3" data-i18n="t3"></span></div>
+  <div id="t3" data-i18n="t3"></div>
   <button id="paste" data-i18n="paste"></button>
   <textarea id="url" autocomplete="off" autocapitalize="off" spellcheck="false" hidden></textarea>
 </div>
@@ -84,7 +81,6 @@ const I18N={
     t2:"Sign in on Tesla's website.", go:"Sign in with Tesla",
     t2f:"Sign in on Tesla's own page. You return here automatically.",
     introf:"Sign in with Tesla, or add a Tesla token, to connect your Tesla to the car screen you scanned. Other screens are not affected.",
-    ruri:"If Tesla says the 'redirect_uri' is not registered for this 'client_id': in the Tesla developer portal, set Allowed Redirect URI to exactly this address, then try again:",
     t3:"Tesla then shows “Page Not Found”. This is expected. Copy the address of that page, return here and select the button below.",
     paste:"Paste the address", manual:"Paste the address here",
     fbh_fleet:"Unable to sign in with Tesla? Use a token instead",
@@ -126,7 +122,6 @@ const I18N={
     t2:"在 Tesla 官方网站登录。", go:"使用 Tesla 账号登录",
     t2f:"在 Tesla 官方页面登录，完成后将自动返回此处。",
     introf:"使用 Tesla 账号登录或添加 Tesla 令牌，将 Tesla 连接到您扫描的车机屏幕。其他屏幕不受影响。",
-    ruri:"如果 Tesla 提示 'redirect_uri' 未为此 'client_id' 注册：请在 Tesla 开发者门户将 Allowed Redirect URI 设为与下方完全一致的网址，然后重试：",
     t3:"登录后 Tesla 会显示“Page Not Found”，这属于正常情况。请复制该页面的网址，返回此处并点击下方按钮。",
     paste:"粘贴网址", manual:"在此粘贴网址",
     fbh_fleet:"无法使用 Tesla 账号登录？改用令牌",
@@ -165,7 +160,6 @@ const E=(d,r)=>{ const k="e_"+(d&&d.error); return I18N.en[k] ? t(k) : t("e_http
 // Owner-API mode: Tesla ends its sign-in on tesla://auth/callback, which a phone browser cannot show,
 // so the token is the main path. Fleet mode (OAuth redirect) keeps the "Sign in with Tesla" step.
 const FLEET=/*FLEET*/false;
-const REDIRECT=/*REDIRECT*/"";   // the exact redirect URI this server sends to Tesla (public)
 let msgKey=null, msgText="";
 function msg(k){ msgKey=k&&I18N.en[k]?k:null; msgText=msgKey?"":(k||""); $("msg").textContent=msgKey?t(msgKey):msgText; }
 function msgErr(d,r){ const k="e_"+(d&&d.error); if(I18N.en[k]) msg(k); else msg(t("e_http",{s:r.status})); }
@@ -177,7 +171,6 @@ function applyLang(){
   for(const el of document.querySelectorAll("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
   $("fbh").textContent=t(FLEET?"fbh_fleet":"fbh"); $("fbt").textContent=t("fbt");
   if(FLEET){ $("intro").textContent=t("introf"); $("t2").textContent=t("t2f"); }
-  $("ruri").hidden=!(FLEET && REDIRECT); $("ruritxt").textContent=t("ruri"); $("ruriv").textContent=REDIRECT;
   if(!$("url").hidden) $("url").placeholder=t("manual");
   if(msgKey) $("msg").textContent=t(msgKey);
   if(!$("done").hidden) $("done").textContent=t("done")+(doneName?"  ("+doneName+")":"");

@@ -275,22 +275,19 @@ def test_cross_host_return_with_and_without_final_slash():
             assert "api/phone/cars" in page, redirect
 
 
-def test_tesla_error_and_phone_page_name_the_redirect_uri():
-    """Tesla's own error page (redirect_uri not registered) never returns; the phone page names the exact
-    value, and any other error= that does come back names it too. access_denied stays 'cancelled'."""
+def test_redirect_uri_named_only_on_tesla_error():
+    """The normal phone page carries no redirect URI help; an error= answer from Tesla names the exact
+    value. access_denied stays 'cancelled'."""
     fresh()
     fake = FakeFleet().add("ivy", [(vin(9), "Model Y")])
     with Patched(fake):
         car, link = car_at_step2()
         page = browser().get("/phone?c=" + link["lid"]).get_data(as_text=True)
-        assert 'const REDIRECT="%s";' % REDIRECT in page
+        assert REDIRECT not in page and "redirect_uri" not in page and 'class="n"' not in page
         ph, c = phone_confirm(link)
         r = ph.get("/?error=invalid_request&error_description=x&state=" + c["sid"])
         body = r.get_data(as_text=True)
         assert r.status_code == 400 and REDIRECT in body and "redirect_uri" in body and "cancelled" not in body
-    with mock.patch.object(app, "_http", side_effect=fake.http):          # Fleet off: nothing to name
-        car, link = car_at_step2()
-        assert 'const REDIRECT="";' in browser().get("/phone?c=" + link["lid"]).get_data(as_text=True)
 
 
 def _fleet_screen(fake, sub):

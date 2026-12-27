@@ -2027,9 +2027,7 @@ def tesla_public_key():
 
 @app.route("/phone")
 def phone_page():
-    redirect = _fleet_redirect()   # public (Tesla shows it in the sign-in address); the owner copies it to the portal
-    page = PHONE_HTML.replace("/*FLEET*/false", "true" if redirect else "false")
-    page = page.replace('/*REDIRECT*/""', json.dumps(redirect).replace("<", "\\u003c"))
+    page = PHONE_HTML.replace("/*FLEET*/false", "true" if _fleet_redirect() else "false")
     return Response(page, mimetype="text/html", headers={"Cache-Control": "no-store"})
 
 

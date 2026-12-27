@@ -826,6 +826,20 @@ async function runCarFixTests() {
   q.onkeydown({key: "Enter", preventDefault() {}});
   el("srchgo").onclick();
   assert.equal(run("searched"), 2, "Enter and the search button both search");
+  // Fleet screens: no Live element or explanation, the mode button cycles Song end and Manual only,
+  // and a saved Live falls back to Song end. Pasted-token screens keep Live. Both languages.
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "index.html"), "utf8");
+  assert.doesNotMatch(src, /livebtn|live\.fleetOff/);
+  for (const [lang, songend, manual, live] of [["en", "Song end", "Manual", "Live (!)"], ["zh", "歌尾", "手动", "实时 (!)"]]) {
+    for (const fleet of [true, false]) {
+      const p = makeUiPage({stored: lang, routes: {}});
+      p.run(`setMode("live"); lastCalls={fleet:${fleet}}; renderFleet()`);
+      assert.equal(p.el("modebtn").textContent, fleet ? songend : live);
+      p.run('setMode("songend")');
+      const seen = [1, 2, 3].map(() => { p.el("modebtn").onclick(); return p.el("modebtn").textContent; });
+      assert.deepEqual(seen, fleet ? [manual, songend, manual] : [manual, live, songend], `${lang} fleet=${fleet}`);
+    }
+  }
   console.log("car fix tests passed");
 }
 

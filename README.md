@@ -217,7 +217,7 @@ Run `deploy/register-tesla-domain.sh` as root. `register-tesla-domain-result.txt
    and **Sign out**.
 
 Read modes (button in the bottom bar): **Song end** (default; two reads per song), **Manual**
-(reads only on **Sync**), **Live** (every few seconds; disabled for Fleet sign-ins). After a skip,
+(reads only on **Sync**), **Live** (every few seconds; not offered with Fleet sign-in). After a skip,
 press **Sync**.
 
 **Usage and spend.** The page shows the month's Tesla calls and what remains under the tightest

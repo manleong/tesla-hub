@@ -72,7 +72,7 @@ one, gets a partner token inside the container, and calls `POST /api/1/partner_a
 | `step: token` with 400/401 | wrong client id or secret, or the grant type lacks machine-to-machine |
 | `412 Root domain … must match registered allowed origin` | Allowed Origin differs from `TESLA_FLEET_DOMAIN` |
 | key differs / 404 | run step 3 and 4 again |
-| Sign-in: Tesla shows "The 'redirect_uri' supplied is not registered for this 'client_id'." / `invalid_redirect_url` | portal Allowed Redirect URI and `TESLA_REDIRECT_URI` differ (slash, host, `https`) | Make them identical, rebuild. The phone step-2 page prints the exact value this server sends, under **Sign in with Tesla** (copy it into the portal). Tesla shows this error on its own page and never returns to the app. |
+| Sign-in: Tesla shows "The 'redirect_uri' supplied is not registered for this 'client_id'." / `invalid_redirect_url` | portal Allowed Redirect URI and `TESLA_REDIRECT_URI` differ (slash, host, `https`) | Make them identical, rebuild. This server sends the `TESLA_REDIRECT_URI` value from `.env` (copy it into the portal). Tesla usually shows this error on its own page; if it does return an `error=` to the app, the app's answer names the exact value. |
 | After Tesla sign-in: "Tesla returned an error ... must hold exactly: https://..." | Tesla came back with an `error=` other than `access_denied` | Same check: the address in the message is the one the portal must hold |
 
 ## 6. Use
@@ -86,7 +86,7 @@ Tesla through `car.example.com` and is sent back with a one-time ticket.
 `TESLA_MAX_CALLS_PER_MONTH` (default 4000 = 80 % of the US$10 credit) is also a server-wide cap on
 all Fleet calls per UTC month (vehicle data, car list, token exchange and refresh, failed calls
 too). At 80 % the car shows an amber banner; at the cap Tesla calls stop until the 1st (UTC). The
-counter is stored in `hub.json` and survives restarts. **Live** mode is disabled for Fleet screens.
+counter is stored in `hub.json` and survives restarts. **Live** is not offered with Fleet sign-in.
 `GET /lyrics/api/usage` returns `used`, `cap`, `left` and an estimated cost. Tesla's portal shows
 real usage under *Application Usage* and e-mails at 80 % and 100 % of your billing limit.
 

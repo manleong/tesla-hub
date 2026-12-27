@@ -43,7 +43,6 @@ body{background:var(--page-bg);color:var(--fg);
  padding:8px 16px;border-radius:12px;background:#8a5a00;color:#fff;font-size:17px;font-weight:600;text-align:center}
 #fleetban.stop{background:#a11d1d}
 #fleetban[hidden]{display:none}
-.tgl[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
 #hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
  color:var(--dim);font-size:20px;padding:30px}
 #signin{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:safe center;gap:min(14px,1.8vh);
@@ -226,7 +225,6 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
   <button id="trbtn" class="tgl" style="display:none">Translate</button>
   <button id="rmbtn" class="tgl" style="display:none" data-i18n-aria="bar.roman" aria-label="Romanization">Aa</button>
   <button id="modebtn" class="tgl" data-i18n-aria="bar.modeAria" aria-label="Read mode">Song end</button>
-  <button id="livebtn" class="tgl" aria-disabled="true" hidden data-i18n="mode.live">Live (!)</button>
   <button id="syncbtn" class="tgl" data-i18n="bar.sync">Sync</button>
   <a id="srchbtn" class="tgl" href="search" data-i18n-aria="bar.search" aria-label="Song search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></a></div>
   <div class="r2"><span id="skipnote" class="lbl" data-i18n="bar.skipNote"></span>
@@ -300,7 +298,6 @@ const I18N={
   "mode.songend":"Song end",
   "mode.manual":"Manual",
   "mode.live":"Live (!)",
-  "live.fleetOff":"Live is unavailable with Tesla sign-in (Fleet API), to limit cost.",
   "fleet.warn":"Tesla Fleet API: {n} of {cap} requests used this month (about US${usd}).",
   "fleet.stop":"Tesla Fleet API monthly limit reached ({n}/{cap}). Lyrics reading is paused until {reset} (UTC).",
   "bar.sync":"Sync",
@@ -421,7 +418,6 @@ const I18N={
   "mode.songend":"歌尾",
   "mode.manual":"手动",
   "mode.live":"实时 (!)",
-  "live.fleetOff":"使用 Tesla 账号登录时不可使用实时模式，以控制费用。",
   "fleet.warn":"Tesla API：本月已用 {n}/{cap} 次请求（约 {usd} 美元）。",
   "fleet.stop":"已达到本月 Tesla API 上限（{n}/{cap}）。歌词读取将暂停至 {reset}（协调世界时）。",
   "bar.sync":"同步",
@@ -1098,19 +1094,16 @@ function nextDelay(){
 function scheduleNext(){ clearTimeout(pollTimer); const d=nextDelay(); if(d!=null) pollTimer=setTimeout(runPoll,d); }
 async function runPoll(){ await poll(); scheduleNext(); }
 // 同步 and its note only make sense in 手动.
-// Fleet API sign-in (paid per request): 实时/Live stays visible but greyed out, a saved Live falls back to
+// Fleet API sign-in (paid per request): 实时/Live is not offered (not in the mode cycle), a saved Live falls back to
 // 歌尾, and the server's monthly Fleet count shows a banner at 80% and a stop message at the cap.
 function fleetOn(){ return !!(lastCalls && lastCalls.fleet); }
 function renderFleet(){
-  const live=$("livebtn"); live.hidden=!fleetOn(); live.title=t("live.fleetOff");
-  live.setAttribute("aria-label",t("mode.live")+" — "+t("live.fleetOff"));
   if(fleetOn() && mode==="live") setMode("songend");
   const f=lastCalls && lastCalls.fleet_month, ban=$("fleetban");
   if(!fleetOn() || !f || !f.warn){ ban.hidden=true; return; }
   ban.hidden=false; ban.classList.toggle("stop",!!f.stopped);
   ban.textContent=f.stopped ? t("fleet.stop",{n:f.used,cap:f.cap,reset:f.resets}) : t("fleet.warn",{n:f.used,cap:f.cap,usd:Number(f.est_usd).toFixed(2)});
 }
-$("livebtn").onclick=()=>showHint("live.fleetOff");
 function showMode(){ $("modebtn").textContent=t(MODE_LABEL[mode]); $("syncbtn").style.display=$("skipnote").style.display = mode==="manual" ? "" : "none"; }
 function setMode(m){
   mode=m; showMode();
