@@ -4,6 +4,12 @@ All notable changes to this project. Dates are UTC+8.
 
 ## [Unreleased] – 2026-12-27
 
+### Changed (after the car test passed)
+- The car name is shown in full when it fits: the menu popup is up to 560 px wide (was 380 px), and in
+  the menu, Switch car and the phone car list only the name is ever cut short (ellipsis); the last 4
+  VIN digits always show.
+- README rewritten for newcomers: how it works, supported music players, costs, privacy, roadmap.
+
 ### Changed (owner feedback after car test 1)
 - Live is not offered with Fleet sign-in: the greyed **Live (!)** chip and its explanation are gone, and
   the mode button cycles Song end and Manual. Pasted-token screens keep Live.
