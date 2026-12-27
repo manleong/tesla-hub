@@ -605,7 +605,7 @@ async function runLanguageTests() {
   for (const [k, v] of Object.entries(dict.en)) if (k !== "lang.zh") assert.ok(!CJK.test(v), `en ${k} has Chinese: ${v}`);
   for (const [k, v] of Object.entries(dict.zh)) {
     if (k === "lang.en") continue;
-    assert.ok(!/[A-Za-z]{2,}/.test(v.replace(/\b(Tesla|API)\b|\{\w+\}/g, "")), `zh ${k} has English: ${v}`);
+    assert.ok(!/[A-Za-z]{2,}/.test(v.replace(/\bTesla Browser Lyrics\b|\b(Tesla|API)\b|\{\w+\}/g, "")), `zh ${k} has English: ${v}`);
   }
   assert.ok(!/<[^>]*>[^<]*[A-Za-z]{3,}[^<]*·[^<]*[㐀-鿿]/.test(html.replace(/<script>[\s\S]*<\/script>/, "")),
     "no mixed 'English · 中文' labels in the markup");
@@ -903,7 +903,126 @@ async function runCarFixTests() {
   console.log("car fix tests passed");
 }
 
-runBrowserIntegration().then(runModeCallCounts).then(runAutoTimingTests).then(runLanguageTests).then(runSearchAndMenuTests).then(runCarFixTests).then(() => {
+// Temporary search-only mode: 5 taps within 3 s on the step-2 QR.
+async function runSearchOnlyTests() {
+  let beat = {ok: true, authed: true, left: 7000};
+  let status = 200;
+  const page = makeUiPage({routes: {
+    "api/state": () => ({ok: false, error: "not_signed_in"}),
+    "api/link/start": () => ({ok: true, lid: "lid123", code: "WXYZ", ttl: 1800}),
+  }});
+  const {run, el} = page;
+  const plain = page.context.fetch;
+  const sent = [];
+  let reloads = 0;
+  page.context.location.reload = () => { reloads += 1; };
+  page.context.fetch = async (url, opts) => {
+    if (String(url) !== "api/search-only") return plain(url);
+    sent.push(JSON.parse(opts.body));
+    return {ok: status === 200, status, json: async () => beat};
+  };
+  const tap = () => el("signin").onclick({target: {tagName: "IMG"}});
+  const hidden = () => el("ctl").classList.contains("only");
+  await page.context.poll(); await settle();
+  assert.equal(el("signin").dataset.mode, "qr");
+
+  // 4 taps, slow taps and taps beside the image do nothing.
+  for (let i = 0; i < 4; i += 1) tap();
+  page.advance(3100);
+  for (let i = 0; i < 8; i += 1) { tap(); page.advance(800); }
+  for (let i = 0; i < 9; i += 1) el("signin").onclick({target: {tagName: "DIV"}});
+  await settle();
+  assert.equal(run("only"), null);
+  assert.equal(sent.length, 0);
+
+  // 5 quick taps: the server is asked first, then the QR goes, the bar is trimmed and the notice shows.
+  page.advance(5000);
+  for (let i = 0; i < 5; i += 1) { tap(); page.advance(200); }
+  await settle(); await settle();
+  assert.notEqual(run("only"), null);
+  assert.deepEqual(sent, [{}]);
+  assert.equal(el("signin").style.display, "none");
+  assert.equal(hidden(), true);
+  assert.equal(el("connect").style.display, "");
+  assert.equal(el("connectlbl").textContent, "Exit temporary mode and connect Tesla");
+  assert.equal(el("onlynote").hidden, false);
+  assert.equal(el("hint").textContent, "Search for a song to show its lyrics here.");
+  el("onlyx").onclick();
+  assert.equal(el("onlynote").hidden, true);
+
+  // No car reads and no step-2 screen while it is on; nothing is stored.
+  page.calls.length = 0;
+  await run("runPoll()"); await run("showSignIn()");
+  assert.equal(page.calls.length, 0);
+  assert.equal(run("nextDelay()"), null);
+  assert.deepEqual(Object.keys(page.store).filter((k) => /only/i.test(k)), []);
+
+  // A network blip or a rate limit keeps the mode; 401 or the cap reloads the page.
+  status = 429; await run("keepSearchOnly()");
+  assert.notEqual(run("only"), null);
+  assert.equal(reloads, 0);
+  for (const s of [401, 403]) { status = s; await run("keepSearchOnly()"); }
+  assert.equal(reloads, 2);
+  // A Tesla got linked: the mode ends and the car is read again.
+  status = 409; page.calls.length = 0; await run("keepSearchOnly()"); await settle();
+  assert.equal(run("only"), null);
+  assert.equal(hidden(), false);
+  assert.ok(page.calls.includes("api/state"));
+
+  // Exit from the menu: back to step 2 while the server still allows it, else reload to step 1.
+  await settle(); await settle();
+  status = 200; await run("enterSearchOnly()");
+  assert.notEqual(run("only"), null);
+  page.calls.length = 0;
+  const connect = () => el("menupanel").onclick({target: {closest: () => ({id: "connect", dataset: {}})}});
+  connect(); await settle(); await settle(); await settle();
+  assert.equal(run("only"), null);
+  assert.equal(el("connectlbl").textContent, "Connect Tesla");
+  const beats = sent.length;
+  await run("keepSearchOnly()");
+  assert.equal(sent.length, beats, "the heartbeat stopped");
+  assert.equal(el("onlynote").hidden, true);
+  assert.deepEqual(sent[sent.length - 1], {stop: true});
+  assert.equal(el("signin").style.display, "flex");
+  await run("enterSearchOnly()");
+  beat = {ok: true, authed: false};
+  await run("exitSearchOnly()");
+  assert.equal(reloads, 3);
+  console.log("search-only mode tests passed");
+}
+
+// Tab title: "Tesla Browser Lyrics - <song>" from data the page already has.
+async function runPageTitleTests() {
+  for (const lang of ["en", "zh"]) {
+    let state = {ok: true, online: true, title: "Car Song", artist: "A", duration: 60, elapsed: 1, playing: true};
+    const page = makeUiPage({stored: lang, routes: {
+      "api/state": () => state,
+      "api/lyrics": () => ({ok: true, found: true, source: "lrclib", lines: [[0, "x"]]}),
+      "api/search/lyrics": () => ({ok: true, found: true, source: "lrclib", lines: [[0, "y"]]}),
+    }});
+    const title = () => page.context.document.title;
+    assert.equal(title(), "Tesla Browser Lyrics");
+    await page.context.poll(); await settle();
+    assert.equal(title(), "Tesla Browser Lyrics - Car Song");
+    page.calls.length = 0;
+    await page.context.poll(); await settle();
+    assert.deepEqual(page.calls, ["api/state"], "the title adds no request");
+    page.run(`setLang("${lang === "en" ? "zh" : "en"}")`);
+    assert.equal(title(), "Tesla Browser Lyrics - Car Song");
+    state = {...state, title: ""};
+    await page.context.poll(); await settle();
+    assert.equal(title(), "Tesla Browser Lyrics");
+    page.calls.length = 0;
+    await page.run('searchPick({id:"lrclib:1",title:"Found Song",artist:"B",duration:100})'); await settle();
+    assert.equal(title(), "Tesla Browser Lyrics - Found Song");
+    assert.deepEqual(page.calls, ["api/search/lyrics"]);
+    page.run("stopSearch()");
+    assert.equal(title(), "Tesla Browser Lyrics");
+  }
+  console.log("page title tests passed");
+}
+
+runBrowserIntegration().then(runModeCallCounts).then(runAutoTimingTests).then(runLanguageTests).then(runSearchAndMenuTests).then(runCarFixTests).then(runSearchOnlyTests).then(runPageTitleTests).then(() => {
   console.log("lyrics sync buffering tests passed");
 }).catch((error) => {
   console.error(error);

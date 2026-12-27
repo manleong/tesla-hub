@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Now playing</title>
+<title>Tesla Browser Lyrics</title>
 <style>
 /* Shares its look with the in-car menu (menu/index.html): same background, surfaces and
    touch sizes. Controls are sized for a car touchscreen (48px targets). */
@@ -137,8 +137,9 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 .step button{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #oz{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:auto;padding:0;
  border:0;border-radius:14px;background:none;font-size:var(--f)}
-#oz:disabled{cursor:default;background:none}#oz:disabled svg{visibility:hidden}
+#oz:disabled{cursor:default;background:none}   /* the reset icon always shows: tapping the seconds resets */
 #off,#goff{min-width:calc(var(--f)*3.6);text-align:center;font-variant-numeric:tabular-nums;color:var(--fg)}
+#off{min-width:calc(var(--f)*4.6);font-size:calc(var(--f)*1.7);font-weight:700;line-height:1.1}   /* read at a glance in the car */
 .lbl{color:var(--label);font-size:calc(var(--f)*.9)}
 /* furigana ruby + per-line translation rendered inside each .ln */
 .ln ruby{ruby-position:over;-webkit-ruby-position:over;ruby-align:center}
@@ -168,6 +169,16 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
 #stime{min-width:3.4em;text-align:center;font-variant-numeric:tabular-nums}
 #stitle{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:700px){#home span{display:none}#ctl{--home-w:var(--h)}}
+/* temporary search-only mode (no Tesla): the controls that only work with a Tesla are not shown */
+#ctl.only #modebtn,#ctl.only #syncbtn,#ctl.only #skipnote,#ctl.only #calls{display:none!important}
+#onlynote[hidden]{display:none!important}
+#onlynote{position:fixed;left:50%;top:24px;transform:translateX(-50%);z-index:20;width:min(620px,calc(100vw - 24px));
+ display:flex;align-items:center;gap:8px;padding:8px 8px 8px 18px;border-radius:14px;border:1px solid var(--button-border);
+ background:var(--pop-bg);color:var(--fg);box-shadow:0 18px 48px rgba(0,0,0,.4);font-size:17px;line-height:1.45}
+#onlynote span{flex:1 1 auto}
+#onlynote button{flex:0 0 auto;width:44px;height:44px;border:0;border-radius:10px;background:none;color:var(--dim);
+ cursor:pointer;font-size:20px;display:inline-flex;align-items:center;justify-content:center}
+#signin img{touch-action:manipulation}
 </style></head>
 <body>
 <div id="hdr"><div id="title">—</div><div id="meta"></div><div id="bar"><div id="barfill"></div></div><div id="fleetban" role="status" hidden></div></div>
@@ -214,6 +225,8 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
   <button id="slist" class="tgl" type="button" data-i18n="search.list">Results</button>
   <button id="sclose" class="tgl" type="button" data-i18n="search.close">Close</button>
 </div>
+<div id="onlynote" role="status" hidden><span data-i18n="only.note">Temporary search mode.</span>
+  <button id="onlyx" type="button" data-i18n-aria="only.dismiss" aria-label="Dismiss"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 <div id="ctl"><div class="r1">
   <button id="home" type="button" aria-haspopup="true" aria-expanded="false" data-i18n-aria="menu.label" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span id="homelbl" data-i18n="menu.label">Menu</span></button>
   <div id="menupanel" role="menu"><a id="gohome" class="mi" href="/" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span id="gohomelbl" data-i18n="menu.home">Home</span></a>
@@ -249,7 +262,7 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
 // dynamic text is rebuilt by rerenderLang() when the language changes.
 const I18N={
  en:{
-  "page.title":"Now playing",
+  "page.title":"Tesla Browser Lyrics",
   "hint.waiting":"Waiting for the car to play music…",
   "hint.notPlaying":"No music is playing.",
   "title.stopped":"Not playing",
@@ -367,10 +380,14 @@ const I18N={
   "search.pause":"Pause",
   "search.restart":"Restart",
   "search.list":"Results",
-  "search.close":"Close"
+  "search.close":"Close",
+  "only.note":"Temporary search mode. Your Tesla is not connected. Search for a song to show its lyrics here. Refreshing or leaving this page returns to sign-in.",
+  "only.idle":"Search for a song to show its lyrics here.",
+  "only.dismiss":"Dismiss",
+  "only.exit":"Exit temporary mode and connect Tesla"
  },
  zh:{
-  "page.title":"正在播放",
+  "page.title":"Tesla Browser Lyrics",
   "hint.waiting":"等待车辆播放音乐…",
   "hint.notPlaying":"当前未播放音乐。",
   "title.stopped":"未在播放",
@@ -488,7 +505,11 @@ const I18N={
   "search.pause":"暂停",
   "search.restart":"从头开始",
   "search.list":"结果列表",
-  "search.close":"关闭"
+  "search.close":"关闭",
+  "only.note":"临时搜索模式。尚未连接 Tesla。请搜索歌曲，在此显示歌词。刷新或离开本页将返回登录。",
+  "only.idle":"请搜索歌曲，在此显示歌词。",
+  "only.dismiss":"关闭提示",
+  "only.exit":"退出临时模式并连接 Tesla"
  }
 };
 const LANG_KEY="tesla-hub:lang";
@@ -507,13 +528,15 @@ function qsa(sel){ return document.querySelectorAll ? Array.from(document.queryS
 // Static nodes: text, placeholder, aria-label, the language buttons, <html lang> and the tab title.
 function applyI18n(){
   document.documentElement.lang = lang==="zh" ? "zh-CN" : "en";
-  document.title=t("page.title");
+  showPageTitle();
   for(const el of qsa("[data-i18n]")) el.textContent=t(el.dataset.i18n);
   for(const el of qsa("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
   for(const el of qsa("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
   for(const el of qsa("[data-i18n-title]")) el.setAttribute("title",t(el.dataset.i18nTitle));
   for(const el of qsa("[data-lang]")){ const on=el.dataset.lang===lang; el.classList.toggle("on",on); el.setAttribute("aria-pressed",on?"true":"false"); }
 }
+// Tab title: the app name, plus the song on screen (car or searched) when there is one.
+function showPageTitle(){ document.title=t("page.title")+(curTitle ? " - "+curTitle : ""); }
 const MAX_OFFSET = 60;   // per-song fine-tune, seconds either way
 const STEP = 0.5, LEAD = 0.6, SEEK_BACK_S = 5.0;
 // LEAD compensates normal display latency. Smaller backward clock corrections
@@ -532,6 +555,8 @@ let verifyDone=false, lastCalls=null, callNotes=[];   // verifyDone: this song a
 let hintState=["hint.waiting"];   // [key, vars] of the hint on screen, so a language change can redraw it
 // A lyric picked in the search overlay, playing on the main screen on a local timer. While set, Tesla polling is paused.
 let srch=null;   // {title, artist, duration, running, base, t0}
+// Temporary search-only mode (5 quick taps on the step-2 QR). Held in page memory only: a reload ends it.
+let only=null;   // {timer} while on
 let meInfo=null;  // last /api/me answer (Tesla linked or not), for the menu
 let songGeneration=0, lyricRequestId=0, candidateRequestId=0, translationRequestId=0;
 let roman=[], showRoman=false;
@@ -603,12 +628,12 @@ function lyricIndexFor(lines,lyricTime,currentIdx,allowBackward){
 function clearCurrentSong(){
   songGeneration+=1; lyricRequestId+=1; candidateRequestId+=1;
   candLoading=false; candLoaded=false; candError=false; candFilter="all"; candidates=[]; renderCands();
-  curKey=""; curTitle=""; curArtist=""; allowLyricRewind=false;
+  curKey=""; curTitle=""; curArtist=""; allowLyricRewind=false; showPageTitle();
   curOffset=0; updateCtl();   // no song: do not show the last song's fine-tune
 }
 
 async function poll(){
-  if(srch) return;   // a searched lyric is playing: the car's state must not replace it
+  if(srch || only) return;   // a searched lyric is playing, or search-only mode: no car reads
   const requestId=++pollRequestId;
   try{
     const d = MOCK ? mockState() : await getJSON("api/state",{cache:"no-store"});
@@ -638,7 +663,7 @@ async function poll(){
       if(!d.playing && d.title) callNotes.push("note.paused");
       if(d.title && k!==curKey){
         verifyDone=false;
-        curKey=k; curTitle=d.title; curArtist=d.artist||"";
+        curKey=k; curTitle=d.title; curArtist=d.artist||""; showPageTitle();
         const generation=++songGeneration;
         onNewSong(d,generation);
       }
@@ -710,12 +735,12 @@ function stepTwoMarkup(l){
     `<div class="hint">${esc(t("step2.codeHint"))}</div>`;
 }
 async function showSignIn(){
-  if(srch) return;   // a searched lyric is playing; "Connect Tesla" in the menu stops it first
+  if(srch || only) return;   // a searched lyric is playing (or search-only mode); "Connect Tesla" in the menu stops it first
   const box=$("signin");
   if(box.dataset.mode==="qr" && box.style.display==="flex" && Date.now()<linkUntil){ watchMe(); return; }
   panel("qr");
   const html=await stepTwoHtml(box);
-  if(srch) return;
+  if(srch || only) return;
   if(html===null){ linkUntil=Date.now()+LINK_RETRY_MS; watchMe(); return; }   // try again in a minute
   box.innerHTML=html;
   watchMe();
@@ -961,7 +986,8 @@ function carLine(el,pre,name,tail,post){
 }
 function renderAcct(){
   const d=meInfo||{};
-  $("connect").style.display = meInfo && !teslaLinked() ? "" : "none";
+  $("connect").style.display = only || (meInfo && !teslaLinked()) ? "" : "none";
+  $("connectlbl").textContent=t(only ? "only.exit" : "menu.connect");   // in search-only mode it also leaves the mode
   $("accthint").style.display = $("acctrow").style.display = d.signed_in ? "" : "none";   // nothing to switch or sign out of
   if(d.signed_in){ const [pre,post]=t("acct.car",{car:"\n"}).split("\n"); carLine($("acctcar"),pre,d.car||"?",d.tail?" …"+d.tail:"",post); }
   else $("acctcar").textContent = t("acct.notSignedIn");
@@ -1116,7 +1142,7 @@ try{ const m=localStorage.getItem("tesla-hub:mode"); if(MODES.includes(m)) mode=
 let pollTimer=null;
 function nextDelay(){
   if(document.hidden) return null;             // hidden: resume on visibilitychange
-  if(srch) return null;                        // a searched lyric is playing: no Tesla reads until it is closed
+  if(srch || only) return null;                // a searched lyric or search-only mode: no Tesla reads
   if(mode==="manual") return null;
   if(mode==="songend"){
     if(!st || !base.playing || !st.duration) return null;   // paused/asleep/unknown: wait for 同步
@@ -1235,7 +1261,7 @@ function startSearchPlay(c,d){
   srch={title,artist,duration,running:false,base:0,t0:0};
   // The searched song becomes the current song: Lyric sources lists its versions, and its fine-tune is
   // kept per song like a car song's (the version picked in the results stays the source).
-  curTitle=title; curArtist=artist; curKey="search|"+keyOf({title,artist});
+  curTitle=title; curArtist=artist; curKey="search|"+keyOf({title,artist}); showPageTitle();
   const p=readLocalPref(title,artist); curOffset=+(p&&p.offset)||0; curSource=c.id||"auto";
   lyricInfo={source:d.source||c.id||"—",found:true,lineCount:d.lines.length,duration,title,artist,album:c.album||""};
   $("title").textContent=title||"—"; $("meta").textContent=artist; $("realsrc").textContent="";
@@ -1252,11 +1278,11 @@ function stopSearch(){
   srch=null; $("sctl").hidden=true; curOffset=0;
   clearCurrentSong(); setLyrics([]); $("barfill").style.width="0"; $("title").textContent="—"; $("meta").textContent="";
   lyricInfo={source:"—",found:false,lineCount:0,duration:0,title:"",artist:"",album:""}; updateCtl();
-  lastStateTs=NaN; showHint("hint.waiting"); fitPanels();
+  lastStateTs=NaN; showHint(only ? "only.idle" : "hint.waiting"); fitPanels();
   return true;
 }
 function closeSearchPlay(){ if(stopSearch()) runPoll(); }   // back to the car (or the step 2 QR when no Tesla is linked)
-function connectTesla(){ stopSearch(); closeSearchOverlay(); hideSignIn(); showSignIn(); }
+function connectTesla(){ if(only) return exitSearchOnly(); stopSearch(); closeSearchOverlay(); hideSignIn(); showSignIn(); }
 $("srchback").onclick=()=>closeSearchOverlay();
 const srchbtn=$("srchbtn"); if(srchbtn && srchbtn.addEventListener) srchbtn.addEventListener("click",e=>{ e.preventDefault(); openSearch(); });
 $("splay").onclick=()=>setSearchRun(!(srch && srch.running));
@@ -1264,6 +1290,65 @@ $("srestart").onclick=()=>{ if(!srch) return; srch.base=0; srch.t0=performance.n
 $("slist").onclick=()=>openSearch();
 $("sclose").onclick=()=>closeSearchPlay();
 ssay("search.intro");
+
+// Temporary search-only mode: 5 taps within 3 s on the step-2 QR. While it is on, a heartbeat keeps this screen's
+// sign-in usable for song search (the server caps it); the car is never read.
+const ONLY_TAPS=5, ONLY_TAP_MS=3000, ONLY_BEAT_S=30, ONLY_NOTE_MS=8000;
+let onlyTaps=[], onlyStarting=false, onlyNoteTimer=null;
+function hideOnlyNote(){ clearTimeout(onlyNoteTimer); $("onlynote").hidden=true; }
+function showOnlyUi(on){
+  $("ctl").classList.toggle("only",on); renderAcct(); hideOnlyNote();
+  if(on){ $("onlynote").hidden=false; onlyNoteTimer=setTimeout(hideOnlyNote,ONLY_NOTE_MS); }
+}
+async function onlyBeat(body){
+  try{ return await postJSON("api/search-only",body); }catch(e){ return [{status:0},{}]; }
+}
+async function enterSearchOnly(){
+  if(only || onlyStarting) return;
+  onlyStarting=true;
+  const [r,d]=await onlyBeat();
+  onlyStarting=false;
+  if(r.status===401){ location.reload(); return; }
+  if(!d.ok || $("signin").dataset.mode!=="qr") return;
+  only={timer:null};
+  clearTimeout(pollTimer); pollRequestId+=1;
+  closeMenu(); hideSignIn(); showOnlyUi(true); showHint("only.idle"); fitPanels();
+  planBeat(d);
+}
+function planBeat(d){
+  const s=Math.min(ONLY_BEAT_S, d && d.left>=0 ? d.left+1 : ONLY_BEAT_S);
+  only.timer=setTimeout(keepSearchOnly,s*1000);
+}
+async function keepSearchOnly(){
+  const mine=only; if(!mine) return;
+  clearTimeout(mine.timer);
+  const [r,d]=await onlyBeat();
+  if(only!==mine) return;
+  clearTimeout(mine.timer);
+  if(r.status===401 || r.status===403){ location.reload(); return; }   // expired or at the cap: back to the usual rules
+  if(r.status===409){ leaveSearchOnly(); if(!srch) showHint("hint.waiting"); runPoll(); return; }   // a Tesla is linked now
+  planBeat(d);
+}
+function leaveSearchOnly(){
+  if(!only) return;
+  clearTimeout(only.timer); only=null; showOnlyUi(false); fitPanels();
+}
+// Menu "Exit temporary mode and connect Tesla": back to step 2 while the usual 5 minutes still run, else to step 1.
+async function exitSearchOnly(){
+  if(!only) return;
+  leaveSearchOnly(); closeMenu(); closeSearchOverlay(); stopSearch(); showHint("hint.waiting");
+  const [r,d]=await onlyBeat({stop:true});
+  if(d.ok && d.authed) runPoll(); else location.reload();
+}
+$("signin").onclick=e=>{
+  if($("signin").dataset.mode!=="qr" || !e.target || e.target.tagName!=="IMG") return;
+  const now=performance.now();
+  onlyTaps=onlyTaps.filter(x=>now-x<=ONLY_TAP_MS); onlyTaps.push(now);
+  if(onlyTaps.length>=ONLY_TAPS){ onlyTaps=[]; enterSearchOnly(); }
+};
+$("onlyx").onclick=()=>hideOnlyNote();
+// timers are slowed or stopped while hidden: beat again as soon as the page is back
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden && only) keepSearchOnly(); });
 
 // Lyric alignment: left (default, as before), center or right; stored per screen, for car and searched lyrics alike.
 const ALIGN_KEY="tesla-hub:align", ALIGNS=["left","center","right"];

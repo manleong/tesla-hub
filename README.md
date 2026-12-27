@@ -238,12 +238,21 @@ Run `deploy/register-tesla-domain.sh` as root. `register-tesla-domain-result.txt
 | Search button | find lyrics by title and artist |
 | **Lyric sources** | pick another version |
 | **Lyrics info** | song details, global delay |
-| **−** / value / **+** | fine-tune later / reset / earlier |
+| **−** / value / **+** | fine-tune later / reset (tap the seconds) / earlier |
 | **Menu** | Home, Switch car, Sign out, alignment, language |
 
 **After you skip a song** in Auto, the lyrics are corrected at the next scheduled read. If you skipped
 before the 15% check, that is the 15% check of the song that *was* playing. Otherwise it is that song's
 expected end. For a correction at once, switch to Manual and press **Sync**.
+
+The browser tab reads **Tesla Browser Lyrics**, followed by the song name while one is on screen.
+
+**Temporary search-only mode** lets a screen use song search without a Tesla. On the step 2 screen (PIN
+done, no Tesla connected), tap the QR code 5 times within 3 seconds. Search, Lyrics info, Lyric sources,
+fine-tune and Menu work; the Tesla-only controls are hidden and the car is never read. The screen does not
+drop to step 1 after 5 minutes while the page stays open, for at most 2 hours from the PIN sign-in
+(`LYRICS_SEARCH_ONLY_MAX_MINUTES`). Refreshing or leaving the page follows the usual 5-minute rule.
+**Menu → Exit temporary mode and connect Tesla** goes back to step 2, or to step 1 if the 5 minutes are over.
 
 ## Configuration
 
@@ -253,6 +262,7 @@ All settings live in `.env`. Every line is explained in [`.env.example`](.env.ex
 |---|---|
 | `TOKEN_PAGE_PIN` | your PIN. Empty = the site stays closed. |
 | `LYRICS_LOGIN` | `on`. `off` only behind a proxy that already logs users in. |
+| `LYRICS_SEARCH_ONLY_MAX_MINUTES` | `120`. Longest temporary search-only mode, from the PIN sign-in. |
 | `TESLA_API_HOST`, `TESLA_TOKEN_URL` | leave the defaults (used for pasted tokens) |
 | `TESLA_CLIENT_ID` | `ownerapi`, or your Fleet app's client id |
 | `TESLA_CLIENT_SECRET` | your Fleet app's secret; empty without a Fleet app |

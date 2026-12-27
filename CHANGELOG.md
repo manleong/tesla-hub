@@ -4,6 +4,15 @@ All notable changes to this project. Dates are UTC+8.
 
 ## [Unreleased] – 2026-12-27
 
+### Added
+- Temporary search-only mode: tap the step 2 QR code 5 times to use song search with no Tesla. The open
+  page stays past the 5-minute rule (cap `LYRICS_SEARCH_ONLY_MAX_MINUTES`, default 120); refresh or leaving
+  follows the usual rules. New endpoint `POST /api/search-only` (PIN login required, rate limited).
+
+### Changed
+- The page title is **Tesla Browser Lyrics**, followed by the song name while one is on screen.
+- The fine-tune seconds are bigger and bold, and the reset icon always shows above them.
+
 ### Changed (after the car test passed)
 - **Auto** makes its early check at 15% of the song, never sooner than 15 s, so an
   early skip is corrected sooner. Still two reads per song.

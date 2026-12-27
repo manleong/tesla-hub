@@ -497,4 +497,101 @@ assert b"api/auth/pair/start" in scr.get("/").data
 scr.c.set_cookie(app.LOGIN_COOKIE, "stale" * 8)
 assert b"api/auth/pair/start" in scr.get("/").data
 
+# 16. Temporary search-only mode: a heartbeat keeps an unlinked screen's PIN login usable for song search only.
+def later(client, secs):
+    """`secs` pass: the login ages and any search-only lease runs down."""
+    age(client, secs)
+    app._rates.clear()                       # the per-minute limits run down too
+    k = app._sha(client.c.get_cookie(app.LOGIN_COOKIE).value)
+    if k in app._search_only:
+        app._search_only[k] -= secs
+
+
+def beat(client, body=None):
+    return client.post("/api/search-only", json=body or {})
+
+
+fresh()
+app._search_only.clear()
+fake = FakeTesla().add("alice", [(vin(1), "Model 3")])
+with Env(fake):
+    anon = Client("10.9.15.1")
+    assert beat(anon).status_code == 401 and not app._search_only                  # no PIN session
+    anon.c.set_cookie(app.LOGIN_COOKIE, "x" * 43)
+    assert beat(anon).status_code == 401
+    assert login("10.9.15.2").post("/api/search-only", json={}).status_code == 401   # no device (no page loaded)
+    car = step1_car("10.9.15.3")
+    assert car.post("/api/search-only", data="a=1", content_type="application/x-www-form-urlencoded").status_code == 415
+    assert app.SEARCH_ONLY_MAX_SECS == 120 * 60 and app.SEARCH_ONLY_LEASE_SECS < app.UNLINKED_PAGE_SECS
+    r = beat(car).get_json()
+    assert r["ok"] and 0 < r["left"] <= app.SEARCH_ONLY_MAX_SECS, r
+    for _ in range(14):                                                            # 7 minutes of 30 s beats
+        later(car, 30)
+        assert beat(car).status_code == 200
+    assert car.get("/api/me").status_code == 200 and car.get("/api/settings").status_code == 200
+    assert car.get("/api/search/candidates").status_code == 400                    # reaches the search (title missing)
+    for m, p in (("GET", "/api/state"), ("GET", "/api/cars"), ("GET", "/api/usage"), ("POST", "/api/link/start")):
+        x = car.get(p) if m == "GET" else car.post(p, json={})
+        assert x.status_code == 401, (p, x.status_code)                            # nothing near Tesla is kept open
+    assert not fake.vehicle_reads and fake.list_reads == 0
+    # heartbeat stops: the usual expiry applies again, and a late beat cannot revive it
+    later(car, app.SEARCH_ONLY_LEASE_SECS + 1)
+    assert car.get("/api/me").status_code == 401 and beat(car).status_code == 401
+
+    # a page opened anew follows the usual rules and ends the lease
+    car = step1_car("10.9.15.4")
+    assert beat(car).status_code == 200
+    later(car, 60)
+    assert b"api/auth/pair/start" not in car.get("/").data                         # refresh within 5 min: step 2 as before
+    assert not app._search_only
+    assert beat(car).status_code == 200
+    for _ in range(9):
+        later(car, 30)
+        beat(car)
+    assert car.get("/api/auth/status").get_json()["authed"] is False               # past 5 min: a page open is out
+    assert b"api/auth/pair/start" in car.get("/").data                             # refresh: step 1
+    assert car.get("/api/me").status_code == 401                                   # and the lease went with it
+
+    # the hard cap, counted from the PIN login
+    car = step1_car("10.9.15.5")
+    assert beat(car).status_code == 200
+    age(car, app.SEARCH_ONLY_MAX_SECS - 10)
+    r = beat(car).get_json()
+    assert r["ok"] and r["left"] <= 10, r
+    assert max(app._search_only.values()) <= __import__("time").time() + 10        # the lease stops at the cap
+    later(car, 11)
+    assert beat(car).status_code == 401 and car.get("/api/me").status_code == 401
+    app._search_only[app._sha(car.c.get_cookie(app.LOGIN_COOKIE).value)] = __import__("time").time() + 60
+    assert beat(car).get_json()["error"] == "search_only_cap"                      # even a live lease stops there
+
+    # stop: says whether step 2 is still allowed, and drops the lease
+    car = step1_car("10.9.15.6")
+    beat(car)
+    assert beat(car, {"stop": True}).get_json() == {"ok": True, "authed": True} and not app._search_only
+    beat(car)
+    for _ in range(12):
+        later(car, 30)
+        beat(car)
+    assert beat(car, {"stop": True}).get_json() == {"ok": True, "authed": False}
+    assert car.get("/api/me").status_code == 401
+
+    # a screen with a Tesla linked: refused, nothing extended
+    screen = login("10.9.15.7")
+    assert screen.get("/").status_code == 200
+    ph = login("10.9.15.8")
+    sign_in(screen, ph, fake, "alice")
+    r = beat(screen)
+    assert r.status_code == 409 and r.get_json()["error"] == "linked" and not app._search_only
+
+    # rate limit per address
+    car = step1_car("10.9.15.9")
+    for _ in range(app.SEARCH_ONLY_PER_MIN):
+        assert beat(car).status_code == 200
+    assert beat(car).status_code == 429
+
+# the mode lives in page memory only: nothing about it is stored in the browser
+src = (Path(app.__file__).with_name("static") / "index.html").read_text(encoding="utf-8")
+block = src[src.index("const ONLY_TAPS"):src.index("// Lyric alignment: left (default")]
+assert "Storage" not in block and "cookie" not in block.lower().replace("login cookie", ""), block
+
 print("login gate tests ok")

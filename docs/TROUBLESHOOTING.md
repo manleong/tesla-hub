@@ -19,6 +19,8 @@
 | After Tesla sign-in: lyrics page instead of the car list, or `login_expired` | nginx `/lyrics` -> `/lyrics/` redirect dropped `?code=&state=` (old rule) | Run `deploy/add-lyrics-address.sh`; it must print `Tesla return /lyrics?code= (<host>): OK` |
 | No **Sign in with Tesla** button | `TESLA_CLIENT_ID` still `ownerapi`, or no secret / domain | Set the Fleet lines in `.env`, rebuild |
 | Car shows "monthly limit reached" | Fleet spend guard at `TESLA_MAX_CALLS_PER_MONTH` | Waits for the 1st (UTC); raise the cap only within your Tesla billing limit |
+| Step 2 screen drops to step 1 after 5 minutes, but you only want song search | no Tesla is connected | Tap the step 2 QR code 5 times quickly: temporary search-only mode |
+| Temporary search-only mode ended and step 1 is back | page refreshed or hidden for over 90 s after the first 5 minutes, server rebuilt, or the 2-hour cap | Sign in with the PIN again, then tap the QR 5 times |
 | Car falls back to step 1 with a note | token expired and could not be renewed | Sign in again from the phone |
 | Lyrics stay on the old song after a skip | **Auto** reads the car only at set points: about 2 s after each new song starts, plus one check at 15% of the song (at least 15 s later) | Wait for the next read: the 15% check of the song that *was* playing if you skipped before it, otherwise that song's expected end. To correct at once, switch to **Manual** and press **Sync** |
 | No lyrics for a song | no source has synced lyrics that match | Pick another source in the info panel; see `docs/LYRICS-SOURCES.md` |

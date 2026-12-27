@@ -1191,6 +1191,17 @@ LOGIN_DAYS = 180                # a browser whose device has a Tesla linked
 UNLINKED_PAGE_SECS = 5 * 60
 UNLINKED_PHONE_PAGE_SECS = 30 * 60
 UNLINKED_API_SECS = 30 * 60
+# Temporary search-only mode (car screen, step 2, no Tesla): while the open page sends a heartbeat, its login
+# may go on calling the song search routes past UNLINKED_PAGE_SECS. It is a short lease held in memory only:
+# page opens never use it (and end it), so a refresh or a new visit follows the usual rules, and the usual
+# expiry applies again SEARCH_ONLY_LEASE_SECS after the last heartbeat. Hard cap counted from the PIN login.
+SEARCH_ONLY_MAX_SECS = int(_env("LYRICS_SEARCH_ONLY_MAX_MINUTES", default="120")) * 60
+SEARCH_ONLY_LEASE_SECS = 90
+SEARCH_ONLY_BEAT_SECS = 30
+SEARCH_ONLY_PER_MIN = 12
+_SEARCH_ONLY_PATHS = {"/api/search-only", "/api/search/candidates", "/api/search/lyrics", "/api/candidates",
+                      "/api/lyrics", "/api/settings", "/api/me", "/api/report"}   # nothing that reaches Tesla
+_search_only = {}                # sha256(login cookie) -> lease end
 
 
 def _unlinked_secs(rec, page=False):
@@ -1277,7 +1288,8 @@ def _is_logged_in(page=None):
             age = time.time() - rec["created"] if rec else None
             ok = rec is not None and age <= LOGIN_DAYS * 86400
             if ok and not _device_linked():
-                ok = age <= _unlinked_secs(rec, page)
+                ok = age <= _unlinked_secs(rec, page) or (
+                    not page and request.path in _SEARCH_ONLY_PATHS and _search_only.get(_sha(tok), 0) > time.time())
         setattr(g, key, ok)
     return g.get(key)
 
@@ -1379,6 +1391,8 @@ def _login_gate():
     if not _pin_enabled():
         return Response("Closed: set TOKEN_PAGE_PIN (6 or more characters) on the server to open it.",
                         503, mimetype="text/plain", headers=_NO_STORE)
+    if request.method == "GET" and request.path in PAGE_PATHS:     # a page opened anew ends search-only mode
+        _search_only.pop(_sha(request.cookies.get(LOGIN_COOKIE, "")), None)
     if _is_logged_in():
         return None
     if _step2_link_gate() or _back_ticket_ok():
@@ -1602,6 +1616,40 @@ def api_auth_login():
     g.issue_login = True
     g.login_phone = bool(pid or body.get("phone"))      # the phone goes on to step 2, so it keeps a longer first window
     return jsonify({"ok": True})
+
+
+@app.route("/api/search-only", methods=["POST"])
+def api_search_only():
+    """Heartbeat of the temporary search-only mode; {"stop": true} ends it. The PIN gate has already
+    checked the login, and the device cookie is required. No Tesla call."""
+    body, err = _json_body()
+    if err:
+        return err
+    if not LOGIN_REQUIRED:                        # no PIN login, so nothing expires
+        return jsonify({"ok": True, "authed": True, "left": SEARCH_ONLY_MAX_SECS})
+    if not _rate("search_only", SEARCH_ONLY_PER_MIN, 60):
+        return jsonify({"ok": False, "error": "too_many_attempts"}), 429
+    key = _sha(request.cookies.get(LOGIN_COOKIE, ""))
+    with _login_lock:
+        rec = _logins_loaded().get(key)
+    now = time.time()
+    for k in [k for k, until in _search_only.items() if until <= now]:
+        _search_only.pop(k, None)
+    if rec is None:
+        return jsonify({"ok": False, "error": "login_required"}), 401
+    if body.get("stop") is True:
+        _search_only.pop(key, None)
+        authed = _device_linked() or now - rec["created"] <= _unlinked_secs(rec, page=True)
+        return jsonify({"ok": True, "authed": authed})
+    if _device_linked():                          # only a screen still at step 2
+        _search_only.pop(key, None)
+        return jsonify({"ok": False, "error": "linked"}), 409
+    left = rec["created"] + SEARCH_ONLY_MAX_SECS - now
+    if left <= 0:
+        _search_only.pop(key, None)
+        return jsonify({"ok": False, "error": "search_only_cap"}), 403
+    _search_only[key] = now + min(left, SEARCH_ONLY_LEASE_SECS)
+    return jsonify({"ok": True, "left": int(left), "every": SEARCH_ONLY_BEAT_SECS})
 
 
 @app.route("/api/auth/qr.svg")

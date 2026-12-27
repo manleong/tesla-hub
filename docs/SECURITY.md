@@ -12,6 +12,8 @@ public issue. Do not include real tokens, VINs, PINs, cookies, host names or lis
   cookie (`hub_login`, HttpOnly, `SameSite=Lax`, 180 days, limited to `COOKIE_PATH`). No
   `TOKEN_PAGE_PIN` = the site is closed. Wrong PINs are counted per client address (5 in 15 minutes
   lock that address). An unlinked car screen's login lasts 5 minutes; a phone's 30 minutes.
+  (Temporary search-only mode: an open page's heartbeat keeps the song search routes usable longer, up to
+  `LYRICS_SEARCH_ONLY_MAX_MINUTES`; page opens and Tesla routes are not extended.)
 - **Devices.** Each browser is a device with a random cookie, stored only as a SHA-256 hash. A
   device reaches only its own record: its Tesla account, car, lyric offset and call counters.
 - **Tesla tokens** belong to the Tesla account (the token's `sub`), live in `hub.json` in the data
