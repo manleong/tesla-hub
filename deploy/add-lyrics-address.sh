@@ -51,9 +51,11 @@ fi
 # and put back if nginx -t rejects the new one.
 WANT=$(mktemp)
 cat > "$WANT" <<EOF
+# /lyrics (no slash) -> /lyrics/ with the query kept: Tesla's sign-in returns to the redirect URI
+# https://<host>/lyrics?code=...&state=... when it is registered without the trailing slash.
 location = /lyrics {
     if (\$host !~* ^($ALL_RX)\$) { return 404; }
-    return 301 https://\$host/lyrics/;
+    return 301 https://\$host/lyrics/\$is_args\$args;
 }
 # Tesla Fleet API partner public key: Tesla reads it from the domain root of the app's Allowed Origin.
 location = /.well-known/appspecific/com.tesla.3p.public-key.pem {
@@ -93,6 +95,12 @@ A=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1:8475/he
 for H in $HOSTS; do
     W=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve "$H:443:127.0.0.1" "https://$H/lyrics/")
     [ "$W" = 200 ] && say "/lyrics ($H): OK" || say "/lyrics ($H): NOT WORKING (code $W)"
+    # Tesla sign-in return on a redirect URI without the slash: the 301 must keep ?code=&state=
+    L=$(curl -skI --max-time 8 --resolve "$H:443:127.0.0.1" "https://$H/lyrics?code=zz&state=zz" | tr -d '\r' | sed -n 's/^[Ll]ocation:[ ]*//p' | tail -n 1)
+    case "$L" in
+        *'/lyrics/?code=zz&state=zz') say "Tesla return /lyrics?code= ($H): OK" ;;
+        *) say "Tesla return /lyrics?code= ($H): FAILED (Location: ${L:-none})" ;;
+    esac
 done
 for H in $KEY_HOSTS; do
     K=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 --resolve "$H:443:127.0.0.1" "https://$H/.well-known/appspecific/com.tesla.3p.public-key.pem")

@@ -12,7 +12,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/car.example.com/privkey.pem;
 
     # lyrics (the page uses relative URLs, so any prefix works)
-    location = /lyrics { return 301 https://$host/lyrics/; }
+    location = /lyrics { return 301 https://$host/lyrics/$is_args$args; }   # keeps ?code=&state= (Tesla sign-in)
     location ^~ /lyrics/ {
         proxy_pass         http://127.0.0.1:8475/;
         proxy_http_version 1.1;

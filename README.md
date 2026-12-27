@@ -119,7 +119,7 @@ Copy `.env.example` to `.env` in the project folder and edit it. Never commit `.
 | `TESLA_CLIENT_ID` | `ownerapi`, or your Fleet app's client id for *Sign in with Tesla*. |
 | `TESLA_CLIENT_SECRET` | Your Fleet app's client secret; empty without a Fleet app. |
 | `TESLA_FLEET_DOMAIN` | Your Fleet domain, host name only (`car.example.com`); empty without a Fleet app. |
-| `TESLA_REDIRECT_URI` | Empty (= `https://<TESLA_FLEET_DOMAIN>/lyrics/`) or exactly the portal's redirect URI. |
+| `TESLA_REDIRECT_URI` | Exactly the portal's redirect URI, recommended `https://<TESLA_FLEET_DOMAIN>/lyrics` (no final `/`). Empty = `https://<TESLA_FLEET_DOMAIN>/lyrics/`. |
 | `TESLA_FLEET_REGION` | `na` (North America and Asia-Pacific), `eu`, or `cn`. |
 | `TESLA_PUBLIC_KEY_FILE` | Leave the default. |
 | `TESLA_AUTH_URL`, `TESLA_SCOPE` | Leave empty / default. |
@@ -187,11 +187,13 @@ and harmless, since there is no key to serve.
 |---|---|
 | OAuth Grant Type | Authorization Code and Machine-to-Machine |
 | Allowed Origin(s) | `https://car.example.com` (no path) |
-| Allowed Redirect URI(s) | `https://car.example.com/lyrics/` (with the final `/`) |
+| Allowed Redirect URI(s) | `https://car.example.com/lyrics` (no final `/`; same as `TESLA_REDIRECT_URI`) |
 | Scopes | `openid`, `offline_access`, `vehicle_device_data` |
 | Billing | add a payment method; set a low billing limit |
 
-Put the client id and secret in `.env`, then Container Manager > Project > Build.
+Put the client id, the secret and `TESLA_REDIRECT_URI=https://car.example.com/lyrics` in `.env`, then
+Container Manager > Project > Build. The trailing-slash form also works if the portal and `.env` match
+exactly. See [TESLA-FLEET.md](docs/TESLA-FLEET.md) for the no-slash limit on other hosts.
 
 ### 9. Register the domain with Tesla (once)
 

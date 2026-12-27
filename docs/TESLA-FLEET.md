@@ -14,8 +14,14 @@ Placeholders: `car.example.com` = your Fleet domain (`TESLA_FLEET_DOMAIN`),
 2. **OAuth Grant Type**: *Authorization Code and Machine-to-Machine*. (Client credentials alone
    cannot sign users in; the machine-to-machine part gives the partner token used in step 5.)
 3. **Allowed Origin(s)**: `https://car.example.com` (no path).
-4. **Allowed Redirect URI(s)**: `https://car.example.com/lyrics/` (with the final `/`). It must
-   equal `TESLA_REDIRECT_URI` exactly, or Tesla answers `invalid_redirect_url`.
+4. **Allowed Redirect URI(s)**: `https://car.example.com/lyrics` (no final `/`, like Tesla's own
+   sample). It must equal `TESLA_REDIRECT_URI` exactly, or Tesla answers `invalid_redirect_url` /
+   "redirect_uri supplied is not registered". The trailing-slash form `https://car.example.com/lyrics/`
+   also works if it is written the same way in both places. The no-slash form needs the nginx rule from
+   `deploy/add-lyrics-address.sh` (it keeps `?code=&state=` on the `/lyrics` -> `/lyrics/` redirect).
+   Known limit: with the no-slash form, a phone that starts on **another** host (e.g. `car.example.net`)
+   is sent back to `/lyricsphone` after Tesla's sign-in (app bug, fix pending). Until it is fixed, start
+   the phone on the Fleet domain, or use the trailing-slash form.
 5. **Scopes**: `openid`, `offline_access`, `vehicle_device_data`. A virtual key is not needed for
    reading what is playing.
 6. **Billing**: add a payment method (apps without one are disabled; the default billing limit is
@@ -32,7 +38,7 @@ own. One domain is enough: the car can still use any other host name day to day.
 TESLA_CLIENT_ID=<client id from the portal>       # replaces ownerapi
 TESLA_CLIENT_SECRET=<client secret>               # only here, never in git
 TESLA_FLEET_DOMAIN=car.example.com
-TESLA_REDIRECT_URI=https://car.example.com/lyrics/
+TESLA_REDIRECT_URI=https://car.example.com/lyrics   # exactly the portal's Allowed Redirect URI
 TESLA_FLEET_REGION=na                              # na = North America and Asia-Pacific; eu; cn
 TESLA_MAX_CALLS_PER_MONTH=4000                     # spend guard, see below
 LYRICS_HOSTS=car.example.net car.example.com       # for deploy/add-lyrics-address.sh
@@ -48,7 +54,8 @@ container), and removes DSM's ACL from `config/` so uid 10001 can read it. Resul
 ## 4. Serve the public key
 
 Rebuild the project, then run `deploy/add-lyrics-address.sh` as root. It must print
-`Tesla public key (car.example.com): OK`. From outside your network,
+`Tesla public key (car.example.com): OK` and `Tesla return /lyrics?code= (car.example.com): OK`
+(the query string survives the `/lyrics` -> `/lyrics/` redirect). From outside your network,
 `https://car.example.com/.well-known/appspecific/com.tesla.3p.public-key.pem` must show
 `-----BEGIN PUBLIC KEY-----`. Tesla requires the key to **stay** hosted.
 
@@ -65,6 +72,7 @@ one, gets a partner token inside the container, and calls `POST /api/1/partner_a
 | `step: token` with 400/401 | wrong client id or secret, or the grant type lacks machine-to-machine |
 | `412 Root domain … must match registered allowed origin` | Allowed Origin differs from `TESLA_FLEET_DOMAIN` |
 | key differs / 404 | run step 3 and 4 again |
+| Sign-in: "redirect_uri supplied is not registered" / `invalid_redirect_url` | portal Allowed Redirect URI and `TESLA_REDIRECT_URI` differ (slash, host, `https`) | Make them identical, rebuild |
 
 ## 6. Use
 
