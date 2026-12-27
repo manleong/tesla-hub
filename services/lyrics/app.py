@@ -3822,7 +3822,7 @@ def api_report():
         rep[k] = v.strip()
     if not rep["title"] or (rep["source"] and not _valid_source(rep["source"])):
         return jsonify({"ok": False, "error": "invalid_input"}), 400
-    for key, low, high in (("duration", 0, MAX_DURATION_SECONDS), ("offset", -15, 15), ("lineCount", 0, 10000)):
+    for key, low, high in (("duration", 0, MAX_DURATION_SECONDS), ("offset", -65, 65), ("lineCount", 0, 10000)):
         value = body.get(key) or 0
         try:
             value = float(value)

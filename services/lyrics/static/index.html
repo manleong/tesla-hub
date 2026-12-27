@@ -509,6 +509,7 @@ function applyI18n(){
   for(const el of qsa("[data-i18n-title]")) el.setAttribute("title",t(el.dataset.i18nTitle));
   for(const el of qsa("[data-lang]")){ const on=el.dataset.lang===lang; el.classList.toggle("on",on); el.setAttribute("aria-pressed",on?"true":"false"); }
 }
+const MAX_OFFSET = 60;   // per-song fine-tune, seconds either way
 const STEP = 0.5, LEAD = 0.6, SEEK_BACK_S = 5.0;
 // LEAD compensates normal display latency. Smaller backward clock corrections
 // are accepted, but the visible lyric line waits for playback to catch up.
@@ -572,7 +573,7 @@ function checkBuild(r){
 }
 function readLocalPref(title,artist){
   try{ const p=JSON.parse(localStorage.getItem(prefStorageKey(title,artist))||"null");
-    if(p && typeof p.source==="string" && Number.isFinite(+p.offset)) return {source:p.source,offset:Math.max(-10,Math.min(10,+p.offset))};
+    if(p && typeof p.source==="string" && Number.isFinite(+p.offset)) return {source:p.source,offset:Math.max(-MAX_OFFSET,Math.min(MAX_OFFSET,+p.offset))};
   }catch(e){} return null;
 }
 function writeLocalPref(title,artist,source,offset){
@@ -1029,18 +1030,19 @@ $("menupanel").onclick=e=>{ const b=e.target.closest("button"); if(!b) return;
   else if(b.id==="connect"){ closeMenu(); connectTesla(); } };
 document.addEventListener("click",e=>{ if(!e.target.closest("#home,#menupanel")) closeMenu(); if(!e.target.closest(".info")){ if($("infopanel"))$("infopanel").classList.remove("show"); if($("srcpanel"))$("srcpanel").classList.remove("show"); } });
 $("oz").onclick=()=>{ curOffset=0; allowLyricRewind=true; updateCtl(); savePrefs(); };
-// Tap = one step (0.5 s); press and hold repeats in 1 s steps, then 2 s steps.
+// Tap = one step (0.5 s); press and hold repeats in 1 s steps, then 2 s, then 5 s
+// (after about 3 s of holding).
 function holdRepeat(btn,step){
   let timer=null, held=false;
   const stop=()=>clearTimeout(timer);
   btn.onpointerdown=e=>{ if(e.button) return; stop(); held=false; let n=0;
-    const again=()=>{ held=true; step(++n<4 ? 2 : 4); timer=setTimeout(again,350); };
+    const again=()=>{ held=true; step(++n<4 ? 2 : n<9 ? 4 : 10); timer=setTimeout(again,350); };
     timer=setTimeout(again,450); };
   btn.onpointerup=btn.onpointerleave=btn.onpointercancel=stop;
   btn.onclick=()=>{ if(held){ held=false; return; } step(1); };
   btn.oncontextmenu=e=>e.preventDefault();
 }
-function nudge(d){ curOffset=Math.max(-10,Math.min(10,Math.round((curOffset+d)*10)/10)); allowLyricRewind=true; updateCtl(); savePrefs(); }
+function nudge(d){ curOffset=Math.max(-MAX_OFFSET,Math.min(MAX_OFFSET,Math.round((curOffset+d)*10)/10)); allowLyricRewind=true; updateCtl(); savePrefs(); }
 holdRepeat($("om"),n=>nudge(n*STEP));    // minus: lyrics later (they run ahead of the song)
 holdRepeat($("op"),n=>nudge(-n*STEP));   // plus: lyrics earlier (they run behind the song)
 function setGlobalOffset(v){

@@ -783,10 +783,11 @@ async function runCarFixTests() {
   run("tick()");
   assert.equal(run("lyrics[curIdx][1]"), "car a", "back to 0 s rewinds to the earlier line");
 
-  // Reset: +10 s -> one tap -> 0.0s, the earlier line is back and the saved offset is cleared.
+  // Reset: +60 s -> one tap -> 0.0s, the earlier line is back and the saved offset is cleared.
   const reset = () => {
-    for (let i = 0; i < 40; i += 1) el("op").onclick();   // clamped at +10 s
-    assert.equal(el("off").textContent, "+10.0s");
+    for (let i = 0; i < 250; i += 1) el("op").onclick();   // clamped at +60 s
+    assert.equal(el("off").textContent, "+60.0s");
+    assert.equal(run("readLocalPref(curTitle,curArtist).offset"), -60, "60 s survives a reload");
     assert.equal(el("oz").disabled, false, "reset is on when the offset is not 0");
     run("tick()");
     el("oz").onclick();

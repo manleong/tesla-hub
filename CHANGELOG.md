@@ -9,7 +9,8 @@ All notable changes to this project. Dates are UTC+8.
   the mode button cycles Song end and Manual. Pasted-token screens keep Live.
 - Fine-tune and global delay: **+ now shows lyrics earlier** (lyrics behind the song), minus later (lyrics
   ahead). It was the other way round. Saved values keep their effect and are shown with the new sign.
-- Press and hold minus or plus to repeat in 1 s then 2 s steps; a tap is still 0.5 s.
+- Press and hold minus or plus to repeat in 1 s, 2 s, then 5 s steps; a tap is still 0.5 s.
+- Fine-tune range is now 60 s either way (was 10 s), for car songs and searched lyrics.
 - Car song position now includes its age (slow Tesla call or cached reply), so lyrics no longer start
   that much behind.
 - Global delay now also moves searched lyrics. With no song the bar shows 0.0s, not the last song's value.
