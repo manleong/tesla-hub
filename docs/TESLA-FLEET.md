@@ -72,7 +72,8 @@ one, gets a partner token inside the container, and calls `POST /api/1/partner_a
 | `step: token` with 400/401 | wrong client id or secret, or the grant type lacks machine-to-machine |
 | `412 Root domain … must match registered allowed origin` | Allowed Origin differs from `TESLA_FLEET_DOMAIN` |
 | key differs / 404 | run step 3 and 4 again |
-| Sign-in: "redirect_uri supplied is not registered" / `invalid_redirect_url` | portal Allowed Redirect URI and `TESLA_REDIRECT_URI` differ (slash, host, `https`) | Make them identical, rebuild |
+| Sign-in: Tesla shows "The 'redirect_uri' supplied is not registered for this 'client_id'." / `invalid_redirect_url` | portal Allowed Redirect URI and `TESLA_REDIRECT_URI` differ (slash, host, `https`) | Make them identical, rebuild. The phone step-2 page prints the exact value this server sends, under **Sign in with Tesla** (copy it into the portal). Tesla shows this error on its own page and never returns to the app. |
+| After Tesla sign-in: "Tesla returned an error ... must hold exactly: https://..." | Tesla came back with an `error=` other than `access_denied` | Same check: the address in the message is the one the portal must hold |
 
 ## 6. Use
 

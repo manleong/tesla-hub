@@ -4,6 +4,28 @@ All notable changes to this project. Dates are UTC+8.
 
 ## [Unreleased] – 2026-12-27
 
+### Fixed (car test 1, branch `fix/car-test-1`)
+- Searched-lyric restart button showed an empty box in the car (U+27F2 not in the car's font). Every
+  button icon is now inline SVG: restart, fine-tune and global delay -/+. `Live ⚠` is `Live (!)`,
+  the current car in Switch car is marked `(current)` instead of a check mark.
+- **Lyric sources** showed nothing while a searched lyric played (no current song). A searched lyric
+  is now the current song: the popup lists its versions and a pick loads it; its fine-tune is saved
+  per song. With no song at all the popup says what to do.
+- Song search showed LRCLIB only: with no artist and no duration the identity check dropped every
+  NetEase/KuGou/PetitLyrics row. A typed search now keeps rows whose title matches; all sources
+  (plus Musixmatch when enabled) are asked in parallel (8 s cap) and each result names its source.
+- Fleet sign-in return to another host built `/lyricsphone` when `TESLA_REDIRECT_URI` has no final
+  slash; now `/lyrics/phone` with or without it.
+
+### Added (car test 1)
+- Car menu **Lyric alignment** (left, center, right), saved as `tesla-hub:align`; default left.
+- Song search fields: plain text inputs outside a form (the car keyboard showed no Space key), a
+  **Space** button that types a space at the caret, and a clear (x) button in each field.
+- Phone step 2 prints the exact redirect URI this server sends to Tesla, with a hint for Tesla's
+  "redirect_uri ... not registered" error; any other Tesla `error=` names it too.
+- CJK, kana or hangul title/artist: NetEase is asked before LRCLIB. NetEase calls from the picker and
+  song search share a 5-per-10-s limit.
+
 ### Changed
 - Repository restructured as a monorepo of Docker services: the lyrics service lives in
   `services/lyrics/` (build context `./services/lyrics`); NAS scripts in `deploy/`, PC tools in
