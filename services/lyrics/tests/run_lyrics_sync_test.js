@@ -391,6 +391,7 @@ async function runBrowserIntegration() {
     curArtist: "Artist",
     curSource: "auto",
     st: {duration: 20},
+    songDuration() { return 20; },
     lyricInfo: {},
     showTrans: false,
     updateInfo() {},
@@ -723,7 +724,112 @@ async function runSearchAndMenuTests() {
   console.log("search and menu tests passed");
 }
 
-runBrowserIntegration().then(runModeCallCounts).then(runLanguageTests).then(runSearchAndMenuTests).then(() => {
+// Car test 1 (CAR-FIX-1.md): alignment, SVG icons, search fields, fine-tune, lyric sources while searching.
+async function runCarFixTests() {
+  // 2. No button draws a symbol glyph the car's font may lack: arrows, misc symbols, dingbats, emoji, U+2212.
+  for (const name of ["index.html", "search.html", "phone.html", "login.html"]) {
+    const page = fs.readFileSync(path.join(__dirname, "..", "static", name), "utf8");
+    const bad = [...page].filter((ch) => {
+      const c = ch.codePointAt(0);
+      // U+266A is the note shown on an empty lyric line (text, not a button), kept as before.
+      return c === 0x2212 || (c >= 0x2190 && c <= 0x2bff && c !== 0x266a) || c >= 0x1f000;
+    });
+    assert.deepEqual(bad, [], `${name} has symbol glyphs: ${bad.join(" ")}`);
+  }
+
+  let state = {ok: true, online: true, playing: true, title: "Car song", artist: "X", duration: 100, elapsed: 10, ts: 1};
+  const lyricCalls = [];
+  const page = makeUiPage({routes: {
+    "api/state": () => state,
+    "api/me": () => ({ok: true, signed_in: true, has_car: true, car: "Model 3", tail: "1234"}),
+    "api/lyrics": (url) => {
+      lyricCalls.push(new URL(url, "http://x/").searchParams);
+      return {ok: true, found: true, source: "netease:9", lines: [[5, "car a"], [11, "car b"], [14, "car c"], [20, "car d"]]};
+    },
+    "api/candidates": () => ({ok: true, candidates: [
+      {id: "netease:9", source: "netease", title: "Song", artist: "Band", album: "A", duration: 200, score: 90},
+      {id: "lrclib:1", source: "lrclib", title: "Song", artist: "Band", album: "A", duration: 200, score: 80}]}),
+    "api/search/lyrics": () => ({ok: true, found: true, source: "lrclib", lines: [[0, "line one"], [2, "line two"], [4, "line three"]]}),
+  }});
+  const {run, el, store} = page;
+
+  // 1. Alignment: default left (as before); the menu buttons set it, mark it and store it.
+  assert.equal(el("lyrics").dataset.align, "left");
+  assert.equal(el("align-left").getAttribute("aria-pressed"), "true");
+  assert.equal(el("align-center").getAttribute("title"), "Align center");
+  run('document.getElementById("menupanel").onclick({target:{closest:()=>document.getElementById("align-center")}})');
+  assert.equal(el("lyrics").dataset.align, "center");
+  assert.equal(store["tesla-hub:align"], "center");
+  assert.equal(el("align-center").classList.contains("on"), true);
+  assert.equal(el("align-left").classList.contains("on"), false);
+  run('setLang("zh")');
+  assert.equal(el("align-right").getAttribute("aria-label"), "右对齐");
+  assert.equal(el("align-right").getAttribute("title"), "右对齐");
+  assert.equal(el("alignlbl").textContent, "歌词对齐");
+  run('setLang("en")');
+  run('setAlign("diagonal")');
+  assert.equal(store["tesla-hub:align"], "center", "an unknown value is ignored");
+
+  // 4a. Car lyric: at 10.0 s (+0.6 s lead) line "car a"; fine-tune -3 s (6 taps) -> 13.6 s -> "car b".
+  await page.context.poll(); await settle(); await settle();
+  run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "car a");
+  for (let i = 0; i < 6; i += 1) el("om").onclick();
+  assert.equal(el("off").textContent, "-3.0s", "the display shows the offset in use");
+  run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "car b", "-3 s shows a later line now");
+  assert.equal(JSON.parse(store['tesla-nowplaying:prefs:v1:car song|x']).offset, -3, "saved per song");
+  for (let i = 0; i < 6; i += 1) el("op").onclick();
+  run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "car a", "back to 0 s rewinds to the earlier line");
+
+  // 4b. Searched lyric: local timer at 1.0 s -> "line one"; -3 s -> 4.0 s -> "line three".
+  await page.context.searchPick({title: "Song", artist: "Band", id: "lrclib:1", duration: 200});
+  el("splay").onclick(); page.advance(1000); run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "line one");
+  for (let i = 0; i < 6; i += 1) el("om").onclick();
+  assert.equal(el("off").textContent, "-3.0s");
+  run("tick()");
+  assert.equal(run("lyrics[curIdx][1]"), "line three", "-3 s moves the searched lyric too");
+  assert.equal(JSON.parse(store["tesla-nowplaying:prefs:v1:song|band"]).offset, -3, "saved per searched song");
+
+  // 5a. Lyric sources while a searched lyric plays: lists the versions; picking one loads it, timer kept.
+  el("srcbtn").onclick(); await settle(); await settle();
+  assert.match(el("candwrap").innerHTML, /data-id="netease:9"/);
+  assert.match(el("candwrap").innerHTML, /data-id="lrclib:1"/);
+  assert.match(el("srcbtn").textContent, /\(2\)/);
+  await run('selectCandidate("netease:9")');
+  const last = lyricCalls[lyricCalls.length - 1];
+  assert.equal(last.get("source"), "netease:9");
+  assert.equal(last.get("duration"), "200", "the searched song's length, not the car's");
+  assert.equal(run("lyrics[0][1]"), "car a", "the picked version is on screen");
+  assert.notEqual(run("srch"), null, "still the searched lyric on its own timer");
+  run("closeSearchPlay()"); await settle();
+
+  // No song at all: the popup says what to do instead of an empty list.
+  run("clearCurrentSong(); renderCands()");
+  assert.match(el("candwrap").innerHTML, /Play a song in the car, or search for one, first\./);
+
+  // 3. Search fields: Space at the caret, clear buttons only with text, Enter searches.
+  const q = el("srchq");
+  q.value = "thatx"; q.selectionStart = 4; q.selectionEnd = 4; q.setSelectionRange = (a, b) => { q.selectionStart = a; q.selectionEnd = b; };
+  q.onfocus(); q.oninput();
+  assert.equal(el("srchqx").hidden, false);
+  assert.equal(el("srchax").hidden, true, "no clear button on an empty field");
+  el("srchsp").onclick();
+  assert.equal(q.value, "that x");
+  assert.equal(q.selectionStart, 5, "caret after the space");
+  el("srchqx").onclick();
+  assert.equal(q.value, "");
+  assert.equal(el("srchqx").hidden, true);
+  run("searchSubmit=()=>{ searched+=1; }; var searched=0;");
+  q.onkeydown({key: "Enter", preventDefault() {}});
+  el("srchgo").onclick();
+  assert.equal(run("searched"), 2, "Enter and the search button both search");
+  console.log("car fix tests passed");
+}
+
+runBrowserIntegration().then(runModeCallCounts).then(runLanguageTests).then(runSearchAndMenuTests).then(runCarFixTests).then(() => {
   console.log("lyrics sync buffering tests passed");
 }).catch((error) => {
   console.error(error);

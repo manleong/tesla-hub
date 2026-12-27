@@ -286,6 +286,40 @@ class _SameHostHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
 _HTTP_OPENER = urllib.request.build_opener(_SameHostHTTPSRedirectHandler())
 
 
+class _Spacer:
+    """At most `n` calls per `window` seconds, shared by every thread. take() waits up to `wait` seconds
+    for a slot and returns False when none frees up (the caller skips that call)."""
+
+    def __init__(self, n, window):
+        self.n, self.window, self.lock, self.times = n, window, threading.Lock(), collections.deque()
+
+    def take(self, wait=2.0):
+        end = time.monotonic() + wait
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                while self.times and now - self.times[0] >= self.window:
+                    self.times.popleft()
+                if len(self.times) < self.n:
+                    self.times.append(now)
+                    return True
+                free_at = self.times[0] + self.window
+            if free_at > end:
+                return False
+            time.sleep(max(0.01, free_at - time.monotonic()))
+
+
+# NetEase blocks bursty callers: the manual source picker and song search (the paths a person can repeat)
+# keep to 5 NetEase calls per 10 s across the server. shortcut: automatic lookups (fetch_netease) are not
+# spaced, so a car's song change stays fast; add them here if NetEase starts refusing this server.
+_netease_spacer = _Spacer(5, 10.0)
+
+
+def _netease_slot():
+    if not _netease_spacer.take():
+        raise RuntimeError("netease_spacing")
+
+
 def _http(url, data=None, headers=None, timeout=15):
     target = urllib.parse.urlsplit(url)
     if target.scheme != "https" or not target.hostname:
@@ -1258,6 +1292,10 @@ _CALLBACK_FAIL = {
                      "Tesla 拒绝了此次登录，请重新扫描车机屏幕上的二维码后重试。"),
     "cancelled": ("Sign-in was cancelled on Tesla's page. Nothing was connected.",
                   "已在 Tesla 页面取消登录，未连接任何内容。"),
+    "tesla_error": ("Tesla returned an error. Nothing was connected. If Tesla said the redirect_uri is not "
+                    "registered, the Tesla developer portal (Allowed Redirect URI) must hold exactly: {uri}",
+                    "Tesla 返回错误，未连接任何内容。如果 Tesla 提示 redirect_uri 未注册，请在 Tesla 开发者门户"
+                    "（Allowed Redirect URI）填写完全一致的网址：{uri}"),
     "fleet_cap": ("The monthly Tesla request limit has been reached. Try again next month.",
                   "已达到本月 Tesla 请求上限，请下月再试。"),
     "server_full": ("The server cannot add another account.", "服务器无法再添加账号。"),
@@ -1266,6 +1304,8 @@ _CALLBACK_FAIL = {
 
 def _callback_fail(why):
     en, zh = _CALLBACK_FAIL.get(why, _CALLBACK_FAIL["login_failed"])
+    if why == "tesla_error":       # e.g. a redirect mismatch: name the exact value the portal must hold
+        en, zh = en.format(uri=_fleet_redirect()), zh.format(uri=_fleet_redirect())
     return Response("%s\n\n%s\n" % (en, zh), 400, mimetype="text/plain", headers=_NO_STORE)
 
 
@@ -1288,7 +1328,8 @@ def _fleet_callback():
         with _pend_lock:
             if pending is _login_get(sid):
                 pending["exchanged"] = True
-        return _callback_fail("cancelled" if "error" in request.args else "login_failed")
+        err = request.args.get("error")
+        return _callback_fail("login_failed" if err is None else "cancelled" if err == "access_denied" else "tesla_error")
     failed = _login_finish_code(sid, code)
     if failed:
         return _callback_fail(failed)
@@ -1985,7 +2026,10 @@ def tesla_public_key():
 
 @app.route("/phone")
 def phone_page():
-    return Response(PHONE_HTML.replace("/*FLEET*/false", "true" if _fleet_redirect() else "false"), mimetype="text/html", headers={"Cache-Control": "no-store"})
+    redirect = _fleet_redirect()   # public (Tesla shows it in the sign-in address); the owner copies it to the portal
+    page = PHONE_HTML.replace("/*FLEET*/false", "true" if redirect else "false")
+    page = page.replace('/*REDIRECT*/""', json.dumps(redirect).replace("<", "\\u003c"))
+    return Response(page, mimetype="text/html", headers={"Cache-Control": "no-store"})
 
 
 def _qr_response(suffix, query_re):
@@ -2500,6 +2544,7 @@ def fetch_netease(title, artist, duration=None):
 def fetch_netease_id(sid):
     h = {"Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
          "Cookie": "appver=2.0.2"}
+    _netease_slot()
     _, txt = _http(f"https://music.163.com/api/song/lyric?id={urllib.parse.quote(str(sid), safe='')}&lv=-1&kv=-1&tv=-1", headers=h, timeout=5)
     lrc = (json.loads(txt).get("lrc") or {}).get("lyric") or ""
     return lrc if _TS.search(lrc) else None
@@ -2508,6 +2553,7 @@ def fetch_netease_id(sid):
 def search_netease(title, artist, duration, limit=5):
     h = {"Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
          "Cookie": "appver=2.0.2"}
+    _netease_slot()
     _, txt = _http("https://music.163.com/api/search/get/?" +
                    urllib.parse.urlencode({"s": f"{title} {artist}".strip(), "type": 1, "limit": limit}), headers=h, timeout=5)
     out = []
@@ -3151,8 +3197,40 @@ def fetch_musixmatch(title, artist, duration=None):
     return lrc if kind == "synced" else None
 
 
+def search_musixmatch(title, artist, duration, limit=5):
+    """Picker rows: Musixmatch tracks that have synced lyrics. One track.search call; nothing when disabled."""
+    if not ENABLE_MUSIXMATCH:
+        return []
+    s = _mxm_call("track.search", q_track=title, q_artist=artist or "", page_size=10, s_track_rating="desc")
+    out = []
+    for it in (((s or {}).get("message") or {}).get("body") or {}).get("track_list") or []:
+        tr = it.get("track") or {}
+        if not tr.get("has_subtitles") or not tr.get("track_id"):
+            continue
+        out.append({"id": f"musixmatch:{tr['track_id']}", "source": "musixmatch", "title": tr.get("track_name") or "",
+                    "artist": tr.get("artist_name") or "", "album": tr.get("album_name") or "",
+                    "duration": tr.get("track_length") or 0,
+                    "score": round(max(0, min(100, 40 + _mxm_match_score(title, artist, duration, tr))))})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_musixmatch_id(track_id):
+    if not ENABLE_MUSIXMATCH:
+        return None
+    sub = _mxm_call("track.subtitle.get", track_id=track_id, subtitle_format="lrc")
+    body = ((sub or {}).get("message") or {}).get("body")
+    lrc = ((body or {}).get("subtitle") or {}).get("subtitle_body") if isinstance(body, dict) else ""
+    return lrc if lrc and _TS.search(lrc) else None
+
+
 SOURCES = {"musixmatch": fetch_musixmatch, "lrclib": fetch_lrclib, "netease": fetch_netease,
            "kugou": fetch_kugou, "petitlyrics": fetch_petitlyrics}
+# One picked version ("<source>:<id>" from the picker) -> its LRC text.
+FETCH_BY_ID = {"lrclib": lambda i: fetch_lrclib_id(i), "netease": lambda i: fetch_netease_id(i),
+               "kugou": lambda i: fetch_kugou_id(i), "petitlyrics": lambda i: fetch_petitlyrics_id(i),
+               "musixmatch": lambda i: fetch_musixmatch_id(i)}
 
 
 def _mxm_warmup():
@@ -3194,10 +3272,7 @@ def get_lyrics(title, artist, duration, source):
         if cached is not None:
             return source, cached
         try:
-            raw = (fetch_lrclib_id(sid) if name == "lrclib" else
-                   fetch_netease_id(sid) if name == "netease" else
-                   fetch_kugou_id(sid) if name == "kugou" else
-                   fetch_petitlyrics_id(sid) if name == "petitlyrics" else None)
+            raw = FETCH_BY_ID[name](sid) if name in FETCH_BY_ID else None
         except Exception:
             raw = None
         if raw:
@@ -3206,8 +3281,11 @@ def get_lyrics(title, artist, duration, source):
                 _lyrics_cache[key] = lines
                 return source, lines
         return None, []
-    # chosen source first, then always fall back to the others until one hits
+    # chosen source first, then always fall back to the others until one hits. A CJK, kana or hangul
+    # title/artist asks NetEase before LRCLIB: NetEase has those catalogues, LRCLIB often a romanised copy.
     base = ["musixmatch", "lrclib", "petitlyrics", "netease", "kugou"]
+    if has_native(title) or has_native(artist):
+        base = ["musixmatch", "netease", "lrclib", "petitlyrics", "kugou"]
     order = ([source] + [s for s in base if s != source]) if source in SOURCES else base
     sk = (song_key(title, artist), _duration_cache_bucket(duration))
     cached = _auto_cache.get(sk) if source == "auto" else None
@@ -3429,16 +3507,22 @@ def translate_lines(texts, tl="zh-CN"):
     return out
 
 
-def candidate_identity_matches_query(title, artist, duration, candidate):
+def candidate_identity_matches_query(title, artist, duration, candidate, typed=False):
     """Keep loose provider rows from showing lyrics for a different song.
 
     A provider search can return a perfectly lyric-bearing but unrelated song
     by the same/near title. Usability alone is not enough for the picker: the row
     must also match the queried track identity.
+
+    `typed`: a person typed the query on the song search page. With no artist and no
+    duration there is only the title to check, so the title must match (it used to
+    drop every NetEase/KuGou/PetitLyrics row there, leaving only LRCLIB).
     """
     source = candidate.get("source") or (candidate.get("id") or "").split(":", 1)[0]
-    if source not in {"netease", "kugou", "petitlyrics"}:
+    if source not in {"netease", "kugou", "petitlyrics", "musixmatch"}:
         return True
+    if typed and not (artist or "").strip() and not duration:
+        return _title_match(title, candidate.get("title") or "")
     return _match_ok(title, artist, duration, candidate.get("title") or "",
                      candidate.get("artist") or "", candidate.get("duration") or 0,
                      artist_query_aliases(artist))
@@ -3461,10 +3545,7 @@ def candidate_has_usable_lyrics(candidate):
         return cached
     name, sid = cid.split(":", 1)
     try:
-        raw = (fetch_lrclib_id(sid) if name == "lrclib" else
-               fetch_netease_id(sid) if name == "netease" else
-               fetch_kugou_id(sid) if name == "kugou" else
-               fetch_petitlyrics_id(sid) if name == "petitlyrics" else None)
+        raw = FETCH_BY_ID[name](sid) if name in FETCH_BY_ID else None
         ok = bool(raw and usable_lyrics(parse_lrc(raw)))
     except Exception:
         # A provider timeout is not evidence that lyrics do not exist. Do not
@@ -3474,42 +3555,69 @@ def candidate_has_usable_lyrics(candidate):
     return ok
 
 
-@app.route("/api/candidates")
-@_limit_expensive
-def api_candidates():
-    parsed = _song_query()
-    if parsed is None:
-        return jsonify({"ok": False, "error": "invalid_input"}), 400
-    title, artist, duration = parsed
-    cand = []
-    seen = set()
+# The picker's own threads (searches, then lyric checks), apart from _provider_pool so a slow picker
+# never holds up a car's automatic lookup. Each phase waits at most CANDIDATE_WAIT_S; late answers are dropped.
+_cand_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="lyrics-picker")
+CANDIDATE_WAIT_S = 8.0
+
+
+def _gather(jobs):
+    """Run (fn, args) jobs on _cand_pool; results in job order, None for a job that failed or ran late."""
+    futs = [_cand_pool.submit(fn, *args) for fn, args in jobs]
+    concurrent.futures.wait(futs, timeout=CANDIDATE_WAIT_S)
+    out = []
+    for f in futs:
+        try:
+            out.append(f.result(timeout=0) if f.done() else None)
+        except Exception:
+            out.append(None)
+        f.cancel()
+    return out
+
+
+def find_candidates(title, artist, duration, typed=False):
+    """Every enabled source, asked at the same time: (candidates best first, native aliases)."""
     natives = recover_native_meta(title, artist, duration)
     # For Apple Music's English/pinyin metadata, the original title often only
     # returns covers or irrelevant tracks. Once the native title+artist are known,
     # search candidates with those directly to keep the panel responsive.
     query_pairs = [(nt, na, 3) for nt, na in natives] + [(title, artist, 0)]
+    jobs, meta = [], []
     for qtitle, qartist, penalty in query_pairs:
         # KuGou is a Chinese-only catalog and slow on Latin queries — skip it there.
-        fns = (search_lrclib, search_petitlyrics, search_netease, search_kugou) if has_cjk(qtitle) else (search_lrclib, search_petitlyrics, search_netease)
+        fns = [search_lrclib, search_petitlyrics, search_netease] + ([search_kugou] if has_cjk(qtitle) else [])
+        if qtitle == title:
+            fns.append(search_musixmatch)      # one Musixmatch search per lookup (it returns nothing when disabled)
         for fn in fns:
-            try:
-                for c in fn(qtitle, qartist, duration, limit=5):
-                    cid = c.get("id")
-                    if not cid or cid in seen:
-                        continue
-                    seen.add(cid)
-                    if not candidate_identity_matches_query(qtitle, qartist, duration, c):
-                        continue
-                    if not candidate_has_usable_lyrics(c):
-                        continue
-                    if qtitle != title:
-                        c["album"] = ((c.get("album") or "") + f" · 原名匹配: {qtitle}").strip(" ·")
-                        c["score"] = max(0, int(c.get("score") or 0) - penalty)
-                    cand.append(c)
-            except Exception:
-                pass
+            jobs.append((fn, (qtitle, qartist, duration, 5)))
+            meta.append((qtitle, qartist, penalty))
+    rows, seen = [], set()
+    for (qtitle, qartist, penalty), found in zip(meta, _gather(jobs)):
+        for c in found or []:
+            cid = c.get("id")
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            if not candidate_identity_matches_query(qtitle, qartist, duration, c, typed=typed):
+                continue
+            if qtitle != title:
+                c["album"] = ((c.get("album") or "") + f" · 原名匹配: {qtitle}").strip(" ·")
+                c["score"] = max(0, int(c.get("score") or 0) - penalty)
+            rows.append(c)
+    usable = _gather([(candidate_has_usable_lyrics, (c,)) for c in rows])
+    cand = [c for c, ok in zip(rows, usable) if ok]
     cand.sort(key=lambda x: x.get("score", 0), reverse=True)
-    return jsonify({"ok": True, "candidates": cand[:12], "aliases": [nt for nt, _ in natives]})
+    return cand[:12], [nt for nt, _ in natives]
+
+
+@app.route("/api/candidates")
+@_limit_expensive
+def api_candidates(typed=False):
+    parsed = _song_query()
+    if parsed is None:
+        return jsonify({"ok": False, "error": "invalid_input"}), 400
+    cand, aliases = find_candidates(*parsed, typed=typed)
+    return jsonify({"ok": True, "candidates": cand, "aliases": aliases})
 
 
 def romanize_lines(lines):
@@ -3558,7 +3666,7 @@ def search_page():
 def api_search_candidates():
     if not _rate("song_search", SEARCHES_PER_10_MIN, 600):
         return jsonify({"ok": False, "error": "too_many_attempts"}), 429
-    return api_candidates()
+    return api_candidates(typed=True)
 
 
 @app.route("/api/search/lyrics")

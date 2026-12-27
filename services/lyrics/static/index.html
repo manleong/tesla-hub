@@ -34,6 +34,11 @@ body{background:var(--page-bg);color:var(--fg);
  transition:color .28s,opacity .28s,transform .28s;opacity:.5;transform-origin:left center}
 .ln.cur{color:var(--line-cur);opacity:1;transform:scale(1.04)}
 #lyrics.nomask{-webkit-mask-image:none;mask-image:none}
+/* lyric alignment (menu > Lyric alignment, saved as tesla-hub:align); left is the default */
+#lyrics[data-align="center"] .ln{text-align:center;transform-origin:center center}
+#lyrics[data-align="right"] .ln{text-align:right;transform-origin:right center}
+/* button icons are inline SVG: the car browser's font has no glyph for symbols such as U+27F2 */
+.ico{width:1em;height:1em;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex:0 0 auto}
 #fleetban{display:table;margin:8px auto 0;max-width:calc(100% - 32px);box-sizing:border-box;
  padding:8px 16px;border-radius:12px;background:#8a5a00;color:#fff;font-size:17px;font-weight:600;text-align:center}
 #fleetban.stop{background:#a11d1d}
@@ -144,6 +149,9 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
 #langrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px;padding-top:12px;border-top:1px solid var(--panel-border)}
 #langrow .lbl{font-size:16px;color:var(--fg);font-weight:600}
 #langrow .seg button{min-height:48px;padding:0 18px;font-size:16px}
+#alignrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px;padding-top:12px;border-top:1px solid var(--panel-border)}
+#alignrow .lbl{font-size:16px;color:var(--fg);font-weight:600}
+#alignrow .seg button{min-height:48px;min-width:56px;padding:0 14px;font-size:24px;display:inline-flex;align-items:center;justify-content:center}
 /* searched lyric playing on the main screen: a slim strip above the bottom bar, same look as the bar */
 #sctl{--f:clamp(16px,1.1vw,21px);--h:calc(var(--f)*2.6);--pad:calc(var(--f)*.9);flex:0 0 auto;display:flex;align-items:center;gap:calc(var(--f)*.6);
  padding:calc(var(--f)*.35) calc(var(--f)*.8);background:var(--panel);border-top:1px solid var(--panel-border);font-size:var(--f);color:var(--dim)}
@@ -155,16 +163,21 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
 <body>
 <div id="hdr"><div id="title">—</div><div id="meta"></div><div id="bar"><div id="barfill"></div></div><div id="fleetban" role="status" hidden></div></div>
 <div id="lyrics"><div id="scroll"></div><div id="hint"></div><div id="signin" role="status"></div></div>
-<!-- Search overlay (the 🔍 button): typing and the result list only. A picked result plays on the main screen below. -->
+<!-- Search overlay (the search button): typing and the result list only. A picked result plays on the main screen below. -->
 <div id="srchovl" hidden style="position:fixed;inset:0;z-index:10;background:var(--bg);flex-direction:column;overflow:hidden">
   <header style="flex:0 0 auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--button-border)">
     <button id="srchback" style="font:inherit;font-size:17px;font-weight:600;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px"><svg width="22" height="22" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span data-i18n="search.back">Back</span></button>
     <span data-i18n="search.title" style="font-size:18px;font-weight:600;flex:1 1 auto;margin-left:4px">Song search</span>
-    <form id="srchform" style="display:flex;gap:8px;flex:1 1 360px;flex-wrap:wrap">
-      <input id="srchq" data-i18n-ph="search.song" placeholder="Song" autocomplete="off" maxlength="120" style="font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;min-width:0;flex:1 1 140px">
-      <input id="srcha" data-i18n-ph="search.artist" placeholder="Artist" autocomplete="off" maxlength="120" style="font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;min-width:0;flex:1 1 140px">
-      <button id="srchgo" type="submit" data-i18n-aria="search.go" aria-label="Search" style="font:inherit;font-size:17px;font-weight:600;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;cursor:pointer"><svg width="22" height="22" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
-    </form>
+    <!-- A plain div, not a <form>, and plain text fields: the car's keyboard picked a layout without a Space key
+         for these fields. The Space button is a fallback that types a space at the caret. Enter still searches. -->
+    <div id="srchform" role="search" style="display:flex;gap:8px;flex:1 1 360px;flex-wrap:wrap">
+      <span class="fld"><input id="srchq" type="text" inputmode="text" data-i18n-ph="search.song" data-i18n-aria="search.song" aria-label="Song" placeholder="Song" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="120" style="font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;min-width:0">
+        <button id="srchqx" class="clr" type="button" hidden data-i18n-aria="search.clear" aria-label="Clear"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>
+      <span class="fld"><input id="srcha" type="text" inputmode="text" data-i18n-ph="search.artist" data-i18n-aria="search.artist" aria-label="Artist" placeholder="Artist" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="120" style="font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;min-width:0">
+        <button id="srchax" class="clr" type="button" hidden data-i18n-aria="search.clear" aria-label="Clear"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>
+      <button id="srchsp" class="sbtn" type="button" data-i18n="search.space">Space</button>
+      <button id="srchgo" class="sbtn" type="button" data-i18n-aria="search.go" aria-label="Search"><svg width="22" height="22" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+    </div>
   </header>
   <main style="flex:1 1 auto;overflow:auto;position:relative">
     <div id="srchmsg" style="padding:12px 16px;color:var(--dim);font-size:15px;text-align:center"></div>
@@ -176,11 +189,17 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
 #srchlst button{font:inherit;font-size:17px;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:56px;padding:8px 14px;cursor:pointer;text-align:left;display:block;width:calc(100% - 28px);font-weight:500}
 #srchlst .sub{color:var(--dim);font-size:14px}
 #srchlst button:hover{background:var(--button-active)}
+#srchform .fld{position:relative;display:flex;min-width:0;flex:1 1 140px}
+#srchform .fld input{flex:1 1 auto;width:100%;padding-right:48px}
+#srchform .clr{position:absolute;right:1px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:0;background:none;color:var(--dim);
+ display:inline-flex;align-items:center;justify-content:center;font-size:20px;cursor:pointer;border-radius:10px}
+#srchform .clr[hidden]{display:none}
+#srchform .sbtn{font:inherit;font-size:17px;font-weight:600;color:var(--fg);background:var(--button-bg);border:1px solid var(--button-border);border-radius:12px;min-height:46px;padding:0 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 </style>
 <!-- Searched lyric controls (shown only while a searched lyric plays on the main screen) -->
 <div id="sctl" hidden>
   <button id="splay" class="tgl on" type="button">Play</button>
-  <button id="srestart" class="tgl" type="button" data-i18n-aria="search.restart" aria-label="Restart">⟲</button>
+  <button id="srestart" class="tgl" type="button" data-i18n-aria="search.restart" aria-label="Restart"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
   <span id="stime">0:00</span>
   <span id="stitle"></span>
   <button id="slist" class="tgl" type="button" data-i18n="search.list">Results</button>
@@ -193,6 +212,8 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
     <button id="connect" class="mi" type="button" role="menuitem" style="display:none"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span id="connectlbl" data-i18n="menu.connect">Connect Tesla</span></button>
     <div id="acct"><div id="acctcar"></div><div id="accthint" class="hint" data-i18n="menu.acctHint"></div>
     <div id="acctrow" class="row"><button id="swcar" data-i18n="menu.switchCar">Switch car</button><button id="signout" data-i18n="menu.signOut">Sign out</button></div></div>
+    <div id="alignrow"><span id="alignlbl" class="lbl" data-i18n="menu.align">Lyric alignment</span><span class="seg" role="group" data-i18n-aria="menu.align" aria-label="Lyric alignment">
+      <button id="align-left" type="button" data-align="left" data-i18n-aria="align.left" data-i18n-title="align.left" aria-label="Align left"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg></button><button id="align-center" type="button" data-align="center" data-i18n-aria="align.center" data-i18n-title="align.center" aria-label="Align center"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 10h10M4 14h16M7 18h10"/></svg></button><button id="align-right" type="button" data-align="right" data-i18n-aria="align.right" data-i18n-title="align.right" aria-label="Align right"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M10 10h10M4 14h16M10 18h10"/></svg></button></span></div>
     <div id="langrow"><span id="langlbl" class="lbl" data-i18n="menu.language">Language</span><span class="seg"><button id="lang-en" type="button" data-lang="en" data-i18n="lang.en">English</button><button id="lang-zh" type="button" data-lang="zh" data-i18n="lang.zh">中文</button></span></div></div>
   <span class="info">
     <button id="infobtn" data-i18n="bar.info">Lyrics info</button>
@@ -205,13 +226,13 @@ a.tgl{display:inline-flex;align-items:center;justify-content:center;text-decorat
   <button id="trbtn" class="tgl" style="display:none">Translate</button>
   <button id="rmbtn" class="tgl" style="display:none" data-i18n-aria="bar.roman" aria-label="Romanization">Aa</button>
   <button id="modebtn" class="tgl" data-i18n-aria="bar.modeAria" aria-label="Read mode">Song end</button>
-  <button id="livebtn" class="tgl" aria-disabled="true" hidden data-i18n="mode.live">Live ⚠</button>
+  <button id="livebtn" class="tgl" aria-disabled="true" hidden data-i18n="mode.live">Live (!)</button>
   <button id="syncbtn" class="tgl" data-i18n="bar.sync">Sync</button>
   <a id="srchbtn" class="tgl" href="search" data-i18n-aria="bar.search" aria-label="Song search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></a></div>
   <div class="r2"><span id="skipnote" class="lbl" data-i18n="bar.skipNote"></span>
   <span id="calls" class="lbl">API —</span>
   <span class="step"><span id="finelbl" class="lbl" data-i18n="bar.fine">Fine-tune</span>
-    <button id="om" data-i18n-aria="bar.earlier" aria-label="">−</button><span id="off">0.0s</span><button id="op" data-i18n-aria="bar.later" aria-label="">+</button>
+    <button id="om" data-i18n-aria="bar.earlier" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><span id="off">0.0s</span><button id="op" data-i18n-aria="bar.later" aria-label=""><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
   </span></div>
 </div>
 <script>
@@ -230,7 +251,7 @@ const I18N={
   "hint.hourCap":"This hour's Tesla API limit has been reached. Tap Sync again later.",
   "hint.stateFailed":"Could not read the car status: {e}",
   "hint.loading":"Loading lyrics…",
-  "hint.instrumental":"🎵 Instrumental, no lyrics",
+  "hint.instrumental":"Instrumental, no lyrics",
   "hint.notFound":"No lyrics were found for this song.",
   "hint.loadFailed":"The lyrics could not be loaded.",
   "hint.loadingSel":"Loading the selected lyrics…",
@@ -248,6 +269,7 @@ const I18N={
   "step2.qrAlt":"QR code",
   "cars.title":"Select the car this screen is installed in.",
   "cars.cancel":"Cancel",
+  "cars.current":"(current)",
   "cars.none":"No vehicles were found on this Tesla account.",
   "cars.notAllowed":"This server does not permit your car.",
   "cars.failed":"The vehicle list could not be loaded. Please try again.",
@@ -261,6 +283,10 @@ const I18N={
   "menu.switchCar":"Switch car",
   "menu.signOut":"Sign out",
   "menu.language":"Language",
+  "menu.align":"Lyric alignment",
+  "align.left":"Align left",
+  "align.center":"Align center",
+  "align.right":"Align right",
   "lang.en":"English",
   "lang.zh":"中文",
   "acct.car":"Connected: {car}",
@@ -273,7 +299,7 @@ const I18N={
   "bar.modeAria":"Read mode",
   "mode.songend":"Song end",
   "mode.manual":"Manual",
-  "mode.live":"Live ⚠",
+  "mode.live":"Live (!)",
   "live.fleetOff":"Live is unavailable with Tesla sign-in (Fleet API), to limit cost.",
   "fleet.warn":"Tesla Fleet API: {n} of {cap} requests used this month (about US${usd}).",
   "fleet.stop":"Tesla Fleet API monthly limit reached ({n}/{cap}). Lyrics reading is paused until {reset} (UTC).",
@@ -286,7 +312,7 @@ const I18N={
   "info.global":"Global delay",
   "info.globalEarlier":"All songs: 0.5 s earlier",
   "info.globalLater":"All songs: 0.5 s later",
-  "info.globalHint":"Applies to all songs. Tap − if the lyrics run late.",
+  "info.globalHint":"Applies to all songs. Tap the minus button if the lyrics run late.",
   "info.report":"Wrong lyrics? Send a report",
   "info.head":"Lyrics match",
   "info.source":"Source: ",
@@ -302,6 +328,7 @@ const I18N={
   "src.auto":"Auto",
   "cand.head":"Lyric sources",
   "cand.idle":"Open to search",
+  "cand.noSong":"Play a song in the car, or search for one, first.",
   "cand.all":"All",
   "cand.score":"relevance {s}",
   "cand.loading":"Searching for alternative lyrics…",
@@ -316,6 +343,8 @@ const I18N={
   "search.title":"Song search",
   "search.song":"Song",
   "search.artist":"Artist",
+  "search.space":"Space",
+  "search.clear":"Clear",
   "search.go":"Search",
   "search.intro":"Enter a song title, then select a result. No Tesla connection is required.",
   "search.searching":"Searching…",
@@ -343,7 +372,7 @@ const I18N={
   "hint.hourCap":"本小时 Tesla API 次数已达上限，请稍后再点按「同步」。",
   "hint.stateFailed":"无法读取车辆状态：{e}",
   "hint.loading":"正在加载歌词…",
-  "hint.instrumental":"🎵 纯音乐，无歌词",
+  "hint.instrumental":"纯音乐，无歌词",
   "hint.notFound":"未找到这首歌的歌词。",
   "hint.loadFailed":"歌词加载失败。",
   "hint.loadingSel":"正在加载所选歌词…",
@@ -361,6 +390,7 @@ const I18N={
   "step2.qrAlt":"二维码",
   "cars.title":"请选择此屏幕所在的车辆。",
   "cars.cancel":"取消",
+  "cars.current":"（当前）",
   "cars.none":"此 Tesla 账户下没有车辆。",
   "cars.notAllowed":"此服务器不允许使用您的车辆。",
   "cars.failed":"无法加载车辆列表，请重试。",
@@ -374,6 +404,10 @@ const I18N={
   "menu.switchCar":"切换车辆",
   "menu.signOut":"退出登录",
   "menu.language":"语言",
+  "menu.align":"歌词对齐",
+  "align.left":"左对齐",
+  "align.center":"居中",
+  "align.right":"右对齐",
   "lang.en":"English",
   "lang.zh":"中文",
   "acct.car":"已连接：{car}",
@@ -386,7 +420,7 @@ const I18N={
   "bar.modeAria":"读取模式",
   "mode.songend":"歌尾",
   "mode.manual":"手动",
-  "mode.live":"实时 ⚠",
+  "mode.live":"实时 (!)",
   "live.fleetOff":"使用 Tesla 账号登录时不可使用实时模式，以控制费用。",
   "fleet.warn":"Tesla API：本月已用 {n}/{cap} 次请求（约 {usd} 美元）。",
   "fleet.stop":"已达到本月 Tesla API 上限（{n}/{cap}）。歌词读取将暂停至 {reset}（协调世界时）。",
@@ -399,7 +433,7 @@ const I18N={
   "info.global":"全局延迟",
   "info.globalEarlier":"全局提前 0.5 秒",
   "info.globalLater":"全局推后 0.5 秒",
-  "info.globalHint":"对所有歌曲生效，歌词偏慢时请按 −。",
+  "info.globalHint":"对所有歌曲生效，歌词偏慢时请按减号按钮。",
   "info.report":"歌词不对？提交反馈",
   "info.head":"歌词匹配信息",
   "info.source":"歌词源：",
@@ -415,6 +449,7 @@ const I18N={
   "src.auto":"自动",
   "cand.head":"歌词源",
   "cand.idle":"展开以查找",
+  "cand.noSong":"请先在车上播放歌曲，或搜索一首歌。",
   "cand.all":"全部",
   "cand.score":"相关度 {s}",
   "cand.loading":"正在查找候选歌词…",
@@ -429,6 +464,8 @@ const I18N={
   "search.title":"搜索歌曲",
   "search.song":"歌名",
   "search.artist":"歌手",
+  "search.space":"空格",
+  "search.clear":"清除",
   "search.go":"搜索",
   "search.intro":"输入歌名后选择结果，无需连接 Tesla。",
   "search.searching":"正在搜索…",
@@ -466,6 +503,7 @@ function applyI18n(){
   for(const el of qsa("[data-i18n]")) el.textContent=t(el.dataset.i18n);
   for(const el of qsa("[data-i18n-ph]")) el.placeholder=t(el.dataset.i18nPh);
   for(const el of qsa("[data-i18n-aria]")) el.setAttribute("aria-label",t(el.dataset.i18nAria));
+  for(const el of qsa("[data-i18n-title]")) el.setAttribute("title",t(el.dataset.i18nTitle));
   for(const el of qsa("[data-lang]")){ const on=el.dataset.lang===lang; el.classList.toggle("on",on); el.setAttribute("aria-pressed",on?"true":"false"); }
 }
 const STEP = 0.5, LEAD = 0.6, SEEK_BACK_S = 5.0;
@@ -579,7 +617,7 @@ async function poll(){
         allowLyricRewind=true;
       base={elapsed:anchorElapsed,at:now,playing:!!d.playing};
       if(Number.isFinite(nextStateTs)) lastStateTs=nextStateTs;
-      $("title").textContent = (MOCK ? "🧪 " : "") + (d.title || (d.status==="Stopped"?t("title.stopped"):"—"));
+      $("title").textContent = (MOCK ? "[mock] " : "") + (d.title || (d.status==="Stopped"?t("title.stopped"):"—"));
       $("meta").textContent = [d.artist,d.album].filter(Boolean).join("  ·  ");
       lyricInfo={...lyricInfo,title:d.title||"",artist:d.artist||"",album:d.album||"",duration:d.duration||0}; updateInfo();
       if(d.title && sameSong) verifyDone=true;
@@ -699,7 +737,7 @@ async function showCars(note){   // note: an I18N key shown instead of the usual
   const back=document.createElement("button"); back.textContent=t("cars.cancel"); back.onclick=()=>{ hideSignIn(); runPoll(); }; box.appendChild(back);
   if(d.ok){
     for(const c of d.cars){
-      const b=document.createElement("button"); b.textContent=c.name+"  ·  …"+c.tail+(c.id===d.current?"  ✓":"");
+      const b=document.createElement("button"); b.textContent=c.name+"  ·  …"+c.tail+(c.id===d.current?"  "+t("cars.current"):"");
       b.onclick=async()=>{ const [r2,d2]=await postJSON("api/car",{id:c.id});
         if(d2.ok){ hideSignIn(); st=null; clearCurrentSong(); setLyrics([]); runPoll(); } };
       box.appendChild(b);
@@ -740,7 +778,7 @@ async function loadCandidates(){
   if(!curTitle) return;
   const requestId=++candidateRequestId, generation=songGeneration, requestKey=curKey;
   const requestTitle=curTitle, requestArtist=curArtist||"";
-  const requestDuration=Math.round((st&&st.duration)||0);
+  const requestDuration=songDuration();
   candLoading=true; candLoaded=false; candError=false; renderCands();   // show "正在查找…" immediately
   let nextCandidates=[], nextCandError=false;
   try{
@@ -756,7 +794,7 @@ async function loadCandidates(){
 async function loadLyrics(){
   const requestId=++lyricRequestId;
   const requestKey=curKey, requestTitle=curTitle, requestArtist=curArtist||"";
-  const requestSource=curSource, requestDuration=Math.round((st&&st.duration)||0);
+  const requestSource=curSource, requestDuration=songDuration();
   if(MOCK){
     if(requestId!==lyricRequestId || requestKey!==curKey) return;
     lyricInfo={...lyricInfo,source:"mock",found:true,lineCount:MOCK_LINES.length,duration:MOCK_DURATION}; updateInfo();
@@ -781,6 +819,8 @@ async function loadLyrics(){
   }
 }
 
+// Length of the song on screen: the car's, or the searched lyric's (which has no car state).
+function songDuration(){ return Math.round((srch ? srch.duration : (st&&st.duration)) || 0); }
 function showHint(key,vars){ hintState=[key,vars]; $("hint").textContent=t(key,vars); $("hint").style.display="flex"; }
 function setLyrics(lines, furi, translatable, rom){
   translationRequestId+=1; transLoading=false;
@@ -886,7 +926,7 @@ function infoSkeleton(){
   if(!$("infopanel") || $("infohead")) return;
   $("infopanel").innerHTML = `<div id="infohead"></div>`+
     `<div id="gstep"><div class="row step"><span class="lbl">${esc(t("info.global"))}</span>`+
-    `<button id="gm" aria-label="${esc(t("info.globalEarlier"))}">−</button><span id="goff">${(globalOffset>0?"+":"") + globalOffset.toFixed(1)}s</span><button id="gp" aria-label="${esc(t("info.globalLater"))}">+</button></div>`+
+    `<button id="gm" aria-label="${esc(t("info.globalEarlier"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><span id="goff">${(globalOffset>0?"+":"") + globalOffset.toFixed(1)}s</span><button id="gp" aria-label="${esc(t("info.globalLater"))}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button></div>`+
     `<div class="hint">${esc(t("info.globalHint"))}</div></div>`+
     (REPORTS_ENABLED && !MOCK ? `<button id="reportbtn">${esc(t("info.report"))}</button><div id="reportmsg"></div>` : "");
   refreshMe();
@@ -954,7 +994,7 @@ function renderCands(){
     `<b>${esc(sourceName(c.source))}</b> · ${esc(c.title||'—')}<br>`+
     `<span class="dim">${esc(c.artist||'—')} · ${esc(c.album||'—')} · ${fmtTime(c.duration)} · ${esc(t("cand.score",{s:Number.isFinite(Number(c.score)) ? Number(c.score) : 0}))}</span>`+
     `</button>`).join("")
-    : `<div class="dim status">${esc(t(candLoading ? "cand.loading" : candError ? "cand.failed" : candLoaded ? "cand.none" : "cand.idle"))}</div>`;
+    : `<div class="dim status">${esc(t(candLoading ? "cand.loading" : candError ? "cand.failed" : candLoaded ? "cand.none" : curTitle ? "cand.idle" : "cand.noSong"))}</div>`;
   for(const b of $("candwrap").querySelectorAll(".cand")) b.onclick=(e)=>{ e.stopPropagation(); selectCandidate(b.dataset.id); };
 }
 
@@ -975,6 +1015,7 @@ $("home").onclick=()=>{ const show=$("menupanel").classList.toggle("show"); $("h
   if(show){ if($("infopanel"))$("infopanel").classList.remove("show"); if($("srcpanel"))$("srcpanel").classList.remove("show"); refreshMe(); fitPanels(); } };
 $("menupanel").onclick=e=>{ const b=e.target.closest("button"); if(!b) return;
   if(b.dataset.lang){ setLang(b.dataset.lang); return; }   // the menu stays open
+  if(b.dataset.align){ setAlign(b.dataset.align); return; }
   if(b.id==="swcar"){ closeMenu(); showCars(); } else if(b.id==="signout"){ closeMenu(); signOut(); }
   else if(b.id==="connect"){ closeMenu(); connectTesla(); } };
 document.addEventListener("click",e=>{ if(!e.target.closest("#home,#menupanel")) closeMenu(); if(!e.target.closest(".info")){ if($("infopanel"))$("infopanel").classList.remove("show"); if($("srcpanel"))$("srcpanel").classList.remove("show"); } });
@@ -1031,7 +1072,7 @@ const POLL_NEAR=3000, POLL_SOON=3000, POLL_MID=3000, POLL_IDLE=3000, NEAR_S=10, 
 // pause made right after the song began) and one when the song should end (the song change).
 // Paused, asleep or hidden = no reads; the 同步 button reads once.
 const SONG_END_PAD_S=2, SONG_END_MIN_MS=6000, VERIFY_FRAC=0.35, VERIFY_MIN_MS=8000;
-const MODES=["songend","manual","live"], MODE_LABEL={songend:"mode.songend",manual:"mode.manual",live:"mode.live"};   // I18N keys; ⚠ live = about 1200 calls an hour
+const MODES=["songend","manual","live"], MODE_LABEL={songend:"mode.songend",manual:"mode.manual",live:"mode.live"};   // I18N keys; note: live = about 1200 calls an hour
 let mode="songend";
 // The last chosen mode is kept on this screen; 歌尾 only when nothing is saved.
 try{ const m=localStorage.getItem("tesla-hub:mode"); if(MODES.includes(m)) mode=m; }catch(e){}
@@ -1083,12 +1124,35 @@ $("trbtn").textContent=t("bar.translate");
 requestAnimationFrame(tick); runPoll(); loadUsage();
 // Back from hidden: live polls at once; song-end re-plans (and calls only if the song is over).
 document.addEventListener("visibilitychange",()=>{ if(document.hidden) clearTimeout(pollTimer); else if(mode==="live") runPoll(); else scheduleNext(); });
-// Search overlay (intercepts the 🔍 button; search.html stays for direct access). The overlay is only for
+// Search overlay (intercepts the search button; search.html stays for direct access). The overlay is only for
 // typing and the result list: a picked result closes it and plays on the main screen (same #lines rendering,
 // centring and bottom bar as a Tesla song) on a local timer, with Tesla polling paused meanwhile.
 let srchMsg=["search.intro"], srchLast=0;
 function ssay(key,vars){ srchMsg=key ? [key,vars] : null; $("srchmsg").textContent = key ? t(key,vars) : ""; }
-function openSearch(){ closeMenu(); $("srchovl").hidden=false; if($("srchq").focus) $("srchq").focus(); }
+function openSearch(){ closeMenu(); $("srchovl").hidden=false; showClear(); if($("srchq").focus) $("srchq").focus(); }
+const SFIELDS=[["srchq","srchqx"],["srcha","srchax"]];
+let lastField=null;   // the field the Space button types into
+function showClear(){ for(const [f,x] of SFIELDS) $(x).hidden=!$(f).value; }
+// Insert a space at the caret (replacing a selection), as the keyboard's own Space key would.
+function insertSpace(i){
+  const v=i.value||"", a=Number.isInteger(i.selectionStart)?i.selectionStart:v.length, b=Number.isInteger(i.selectionEnd)?i.selectionEnd:a;
+  if(v.length-(b-a)+1 > (i.maxLength>0 ? i.maxLength : 120)) return;
+  i.value=v.slice(0,a)+" "+v.slice(b);
+  if(i.setSelectionRange) i.setSelectionRange(a+1,a+1);
+  if(i.focus) i.focus();
+  showClear();
+}
+const keepFocus=e=>{ if(e && e.preventDefault) e.preventDefault(); };   // pressing the button must not take focus off the field
+for(const [f,x] of SFIELDS){
+  const i=$(f);
+  i.oninput=showClear; i.onfocus=()=>{ lastField=i; };
+  i.onkeydown=e=>{ if(e.key==="Enter"){ keepFocus(e); searchSubmit(); } };
+  $(x).onpointerdown=$(x).onmousedown=keepFocus;
+  $(x).onclick=()=>{ i.value=""; showClear(); lastField=i; if(i.focus) i.focus(); };
+}
+$("srchsp").onpointerdown=$("srchsp").onmousedown=keepFocus;
+$("srchsp").onclick=()=>insertSpace(lastField||$("srchq"));
+$("srchgo").onclick=()=>searchSubmit();
 function closeSearchOverlay(){ $("srchovl").hidden=true; }
 async function sgetJ(url){ const r=await fetch(url,{cache:"no-store"}); if(r.status===401){ location.reload(); throw new Error("401"); } return [r,await r.json().catch(()=>({}))]; }
 async function searchSubmit(){
@@ -1130,9 +1194,13 @@ function showSearchPlay(){ const b=$("splay"); if(!b || !srch) return; b.textCon
 function startSearchPlay(c,d){
   clearTimeout(pollTimer); pollRequestId+=1;   // no Tesla reads, and a read in flight is dropped
   hideSignIn(); closeMenu(); closeSearchOverlay();
-  clearCurrentSong(); st=null; curOffset=0; curSource="auto";
+  clearCurrentSong(); st=null;
   const title=c.title||"", artist=c.artist||"", duration=+(d.duration||c.duration)||0;
   srch={title,artist,duration,running:false,base:0,t0:0};
+  // The searched song becomes the current song: Lyric sources lists its versions, and its fine-tune is
+  // kept per song like a car song's (the version picked in the results stays the source).
+  curTitle=title; curArtist=artist; curKey="search|"+keyOf({title,artist});
+  const p=readLocalPref(title,artist); curOffset=+(p&&p.offset)||0; curSource=c.id||"auto";
   lyricInfo={source:d.source||c.id||"—",found:true,lineCount:d.lines.length,duration,title,artist,album:c.album||""};
   $("title").textContent=title||"—"; $("meta").textContent=artist; $("realsrc").textContent="";
   $("stitle").textContent=[title,artist].filter(Boolean).join(" · ");
@@ -1155,12 +1223,27 @@ function closeSearchPlay(){ if(stopSearch()) runPoll(); }   // back to the car (
 function connectTesla(){ stopSearch(); closeSearchOverlay(); hideSignIn(); showSignIn(); }
 $("srchback").onclick=()=>closeSearchOverlay();
 const srchbtn=$("srchbtn"); if(srchbtn && srchbtn.addEventListener) srchbtn.addEventListener("click",e=>{ e.preventDefault(); openSearch(); });
-$("srchform").onsubmit=e=>{ e.preventDefault(); searchSubmit(); };
 $("splay").onclick=()=>setSearchRun(!(srch && srch.running));
 $("srestart").onclick=()=>{ if(!srch) return; srch.base=0; srch.t0=performance.now()/1000; $("stime").textContent="0:00"; };
 $("slist").onclick=()=>openSearch();
 $("sclose").onclick=()=>closeSearchPlay();
 ssay("search.intro");
+
+// Lyric alignment: left (default, as before), center or right; stored per screen, for car and searched lyrics alike.
+const ALIGN_KEY="tesla-hub:align", ALIGNS=["left","center","right"];
+let align="left";
+try{ const a=localStorage.getItem(ALIGN_KEY); if(ALIGNS.includes(a)) align=a; }catch(e){}
+function setAlign(a){
+  if(!ALIGNS.includes(a)) return;
+  align=a; try{ localStorage.setItem(ALIGN_KEY,a); }catch(e){}
+  showAlign();
+}
+function showAlign(){
+  $("lyrics").dataset.align=align;
+  for(const a of ALIGNS){ const b=$("align-"+a); b.classList.toggle("on",a===align); b.setAttribute("aria-pressed",a===align?"true":"false"); }
+  const n=$("scroll").children; centerLine(curIdx>=0 && n[curIdx] ? curIdx : 0);
+}
+showAlign();
 
 // Language: stored per screen; every dynamic text is rebuilt in place (no reload).
 function setLang(l){
