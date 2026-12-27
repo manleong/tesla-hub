@@ -13,7 +13,9 @@ input,textarea,button{width:100%;box-sizing:border-box;font-size:18px;padding:12
 input#code{text-align:center;letter-spacing:.35em;text-transform:uppercase;font-size:28px;font-weight:700}
 textarea{height:84px;font-size:14px;font-family:monospace}
 button{font-weight:700}
-button.car{text-align:left;font-weight:600}
+button.car{display:flex;white-space:pre;text-align:left;font-weight:600}
+button.car span{flex:0 0 auto}
+button.car .cn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 #fbt{white-space:pre-line}
 #fb label{display:block;margin-top:8px}
 #codeshow{font-size:44px;font-weight:700;letter-spacing:.3em;text-align:center;padding-left:.3em;margin-top:10px}
@@ -202,7 +204,8 @@ async function carStep(){
   if(d.chosen) return finished(d.chosen);
   msg(""); $("s4").hidden=false; const box=$("cars"); box.textContent="";
   for(const c of d.cars){
-    const b=document.createElement("button"); b.className="car"; b.textContent=c.name+"   ·  …"+c.tail;
+    const b=document.createElement("button"); b.className="car";
+    for(const [cls,text] of [["cn",c.name],["ct"," …"+c.tail]]){ const s=document.createElement("span"); s.className=cls; s.textContent=text; b.appendChild(s); }
     b.onclick=async()=>{ const [r2,d2]=await post("api/phone/car",{sid,id:c.id});
       if(d2.ok) finished(d2.chosen); else msgErr(d2,r2); };
     box.appendChild(b);

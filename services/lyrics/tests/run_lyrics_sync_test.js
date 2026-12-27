@@ -712,7 +712,8 @@ async function runSearchAndMenuTests() {
   await run("refreshMe()");
   assert.equal(el("connect").style.display, "none");
   assert.equal(el("acctrow").style.display, "");
-  assert.equal(el("acctcar").textContent, "Connected: Model 3  …1234");
+  assert.deepEqual(el("acctcar").children.map((c) => [c.className, c.textContent]),
+    [["cl", "Connected: "], ["cn", "Model 3"], ["ct", " …1234"]]);
 
   // Close on a linked screen hands back to the car.
   await page.context.searchPick({title: "Song", artist: "Band", id: "lrclib:1", duration: 200});

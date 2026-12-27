@@ -89,7 +89,7 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 #gstep .row button{flex:0 0 auto;width:48px;height:48px;min-width:0;min-height:0;padding:0;border-radius:50%;font-size:22px;font-weight:400}
 #gstep #goff{flex:0 0 auto;min-width:60px;text-align:center;font-variant-numeric:tabular-nums}
 #gstep .hint,#acct .hint{margin-top:4px;font-size:13px;color:var(--dim)}
-#menupanel{display:none;position:absolute;left:calc(var(--f)*.8);bottom:calc(100% + 12px);width:min(380px,92vw);z-index:4;max-height:min(76vh,600px);overflow:auto;
+#menupanel{display:none;position:absolute;left:calc(var(--f)*.8);bottom:calc(100% + 12px);width:min(560px,92vw);z-index:4;max-height:min(76vh,600px);overflow:auto;
  padding:12px 16px;border:1px solid var(--panel-border);border-radius:18px;background:var(--pop-bg);color:var(--fg);box-shadow:0 18px 48px rgba(0,0,0,.4);font-size:16px;line-height:1.5;text-align:left}
 #menupanel.show{display:block}
 #menupanel .mi{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 6px;color:var(--fg);text-decoration:none;font-weight:600;border-radius:12px;white-space:nowrap}
@@ -106,6 +106,11 @@ button:focus-visible,#home:focus-visible{outline:3px solid var(--ring);outline-o
 #acct .row{display:flex;gap:10px;margin-top:8px}
 #acct .row button{flex:1 1 0;min-width:0;padding:0 6px;font-size:15px;min-height:48px;border:1px solid var(--button-border);border-radius:12px;background:var(--button-bg);color:var(--fg);font-weight:600;cursor:pointer}
 #acct #acctcar{font-size:17px}
+/* "label Name …1234": the car name gets all the spare width and is the only part that may be cut short */
+.carline{display:flex;min-width:0;max-width:100%}
+.carline span{flex:0 0 auto;white-space:pre}
+.carline .cn{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#signin button.carline{justify-content:center;flex:0 0 auto;padding:0 10px}
 /* filter chips sit on their own line(s) above the list, free to wrap to two rows */
 #candbar{flex:0 0 auto;margin-bottom:10px}
 #candbar b{display:block;margin-bottom:8px}
@@ -746,7 +751,7 @@ async function showCars(note){   // note: an I18N key shown instead of the usual
   const back=document.createElement("button"); back.textContent=t("cars.cancel"); back.onclick=()=>{ hideSignIn(); runPoll(); }; box.appendChild(back);
   if(d.ok){
     for(const c of d.cars){
-      const b=document.createElement("button"); b.textContent=c.name+"  ·  …"+c.tail+(c.id===d.current?"  "+t("cars.current"):"");
+      const b=document.createElement("button"); carLine(b,"",c.name," …"+c.tail+(c.id===d.current?" "+t("cars.current"):""));
       b.onclick=async()=>{ const [r2,d2]=await postJSON("api/car",{id:c.id});
         if(d2.ok){ hideSignIn(); st=null; clearCurrentSong(); setLyrics([]); runPoll(); } };
       box.appendChild(b);
@@ -947,11 +952,19 @@ function refreshMe(){
 const teslaLinked=()=>!!(meInfo && meInfo.signed_in && meInfo.has_car);
 // Menu account block: Tesla linked -> status, Switch car, Sign out. No Tesla (a searched lyric playing, or any
 // other state) -> "Not signed in to Tesla" and "Connect Tesla", which brings back the step 2 QR.
+function carLine(el,pre,name,tail,post){
+  el.innerHTML=""; el.classList.add("carline");
+  for(const [cls,text] of [["cl",pre],["cn",name],["ct",tail],["cl",post]]){
+    if(!text) continue;
+    const s=document.createElement("span"); s.className=cls; s.textContent=text; el.appendChild(s);
+  }
+}
 function renderAcct(){
   const d=meInfo||{};
   $("connect").style.display = meInfo && !teslaLinked() ? "" : "none";
   $("accthint").style.display = $("acctrow").style.display = d.signed_in ? "" : "none";   // nothing to switch or sign out of
-  $("acctcar").textContent = d.signed_in ? t("acct.car",{car:(d.car||"?")+(d.tail?"  …"+d.tail:"")}) : t("acct.notSignedIn");
+  if(d.signed_in){ const [pre,post]=t("acct.car",{car:"\n"}).split("\n"); carLine($("acctcar"),pre,d.car||"?",d.tail?" …"+d.tail:"",post); }
+  else $("acctcar").textContent = t("acct.notSignedIn");
   renderBili();
 }
 // Menu "Bilibili" item: the server's LYRICS_BILI_URL (via /api/me). Empty -> greyed-out "Bilibili (WIP)", no href,
