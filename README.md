@@ -231,7 +231,7 @@ Run `deploy/register-tesla-domain.sh` as root. `register-tesla-domain-result.txt
 
 | Control | What it does |
 |---|---|
-| Read mode **Auto** (**自动**, default) | syncs about 2 seconds after each new song starts, plus one check at about 35% of the song (catches a skip or seek made early) |
+| Read mode **Auto** (**自动**, default) | syncs about 2 seconds after each new song starts, plus one check at 15% of the song, never sooner than 15 seconds (catches a skip or seek made early) |
 | Read mode **Manual** | only the **Sync** button reads |
 | Read mode **Live** | constant checking (token sign-in only) |
 | **Sync** | read now (shown in Manual) |
@@ -242,7 +242,7 @@ Run `deploy/register-tesla-domain.sh` as root. `register-tesla-domain-result.txt
 | **Menu** | Home, Switch car, Sign out, alignment, language |
 
 **After you skip a song** in Auto, the lyrics are corrected at the next scheduled read. If you skipped
-before the 35% check, that is the 35% check of the song that *was* playing. Otherwise it is that song's
+before the 15% check, that is the 15% check of the song that *was* playing. Otherwise it is that song's
 expected end. For a correction at once, switch to Manual and press **Sync**.
 
 ## Configuration
@@ -305,6 +305,7 @@ Publishing: [docs/PUBLISHING.md](docs/PUBLISHING.md). Releases:
 ## Costs and limits
 
 - The software is free. You pay for your hardware, your domain (if any) and Tesla API use.
+- **Auto** reads the car twice per song: about 30 calls an hour with 4-minute songs.
 - **Fleet API** (Sign in with Tesla): Tesla grants a US$10 monthly credit. A data request costs
   US$0.002, so about 5,000 requests. Every answer below HTTP 500 is billed, "car asleep" included.
   Prices are Tesla's and may change; check the developer portal.

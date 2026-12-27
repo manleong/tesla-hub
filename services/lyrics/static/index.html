@@ -528,7 +528,7 @@ const MOCK_LINES = [[5,"示例歌词第一行"],[11,"示例歌词第二行"],[17
 let st=null, base={elapsed:0,at:0,playing:false};
 let lyrics=[], curKey="", curIdx=-1;
 let allowLyricRewind=false, lastStateTs=NaN, pollRequestId=0, stateFailures=0;
-let verifyDone=false, lastCalls=null, callNotes=[];   // verifyDone: this song already had its one mid-song check read; callNotes: I18N keys after the API count
+let verifyDone=false, lastCalls=null, callNotes=[];   // verifyDone: this song already had its one early check read; callNotes: I18N keys after the API count
 let hintState=["hint.waiting"];   // [key, vars] of the hint on screen, so a language change can redraw it
 // A lyric picked in the search overlay, playing on the main screen on a local timer. While set, Tesla polling is paused.
 let srch=null;   // {title, artist, duration, running, base, t0}
@@ -1102,13 +1102,13 @@ if(themeMQ){ syncTheme(); (themeMQ.addEventListener||themeMQ.addListener).call(t
 // all while the page/tab is hidden. ---
 // Read modes, to keep Tesla API calls (and their cost) low:
 //   manual  — only the 同步 button calls the API; lyrics run on the local clock.
-//   songend — shown as Auto / 自动 (default): reads about 2 s after each song should end, plus one mid-song check.
+//   songend — shown as Auto / 自动 (default): reads about 2 s after each song should end, plus one check at 15% of the song.
 //   live    — the old polling every few seconds.
 const POLL_NEAR=3000, POLL_SOON=3000, POLL_MID=3000, POLL_IDLE=3000, NEAR_S=10, SOON_S=30;
-// songend = two reads per song: one check about a third of the way in (catches a skip, seek or
+// songend = two reads per song: one check at 15% of the song, never sooner than 15 s (catches a skip, seek or
 // pause made right after the song began) and one when the song should end (the song change).
 // Paused, asleep or hidden = no reads; the 同步 button reads once.
-const SONG_END_PAD_S=2, SONG_END_MIN_MS=6000, VERIFY_FRAC=0.35, VERIFY_MIN_MS=8000;
+const SONG_END_PAD_S=2, SONG_END_MIN_MS=6000, VERIFY_FRAC=0.15, VERIFY_MIN_MS=15000;
 const MODES=["songend","manual","live"], MODE_LABEL={songend:"mode.songend",manual:"mode.manual",live:"mode.live"};   // I18N keys; note: live = about 1200 calls an hour
 let mode="songend";
 // The last chosen mode is kept on this screen; 自动 only when nothing is saved.
@@ -1121,8 +1121,10 @@ function nextDelay(){
   if(mode==="songend"){
     if(!st || !base.playing || !st.duration) return null;   // paused/asleep/unknown: wait for 同步
     const el = base.elapsed + (performance.now()/1000 - base.at);
-    if(!verifyDone && el < st.duration*VERIFY_FRAC) return Math.max(VERIFY_MIN_MS, (st.duration*VERIFY_FRAC - el)*1000);
-    return Math.max(SONG_END_MIN_MS, (st.duration - el + SONG_END_PAD_S)*1000);
+    const end = Math.max(SONG_END_MIN_MS, (st.duration - el + SONG_END_PAD_S)*1000);
+    // min(): when the song ends before the floor allows a check, only the end read is made.
+    if(!verifyDone && el < st.duration*VERIFY_FRAC) return Math.min(end, Math.max(VERIFY_MIN_MS, (st.duration*VERIFY_FRAC - el)*1000));
+    return end;
   }
   if(!st || !base.playing) return POLL_IDLE;   // offline/asleep or paused: position frozen
   const el = base.elapsed + (performance.now()/1000 - base.at);

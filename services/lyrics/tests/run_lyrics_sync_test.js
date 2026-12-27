@@ -418,11 +418,11 @@ async function countStateCalls(mode, opts = {}) {
   let nowMs = 0, calls = 0, timerId = 0;
   let timers = [];
   const songState = () => {
-    const t = nowMs / 1000, i = Math.floor(t / 180);
+    const t = nowMs / 1000, dur = opts.dur || 180, i = Math.floor(t / dur);
     if (opts.signedOut) return {ok: false, error: "not_signed_in", updated: 0};
     if (opts.asleep) return {ok: true, online: false, ts: t + 1, calls: {today: calls, hour: calls, cap: 120}};
     return {ok: true, online: true, playing: !opts.paused, status: opts.paused ? "Paused" : "Playing", title: "Song " + i, artist: "A",
-            elapsed: t - i * 180, duration: 180, ts: t + 1, calls: {today: calls, hour: calls, cap: 120, month: calls, month_cap: 4000, month_left: 4000 - calls}};
+            elapsed: t - i * dur, duration: dur, ts: t + 1, calls: {today: calls, hour: calls, cap: 120, month: calls, month_cap: 4000, month_left: 4000 - calls}};
   };
   const context = vm.createContext({
     console,
@@ -442,7 +442,13 @@ async function countStateCalls(mode, opts = {}) {
     clearInterval() {},
     Date,
     fetch: async (url) => {
-      if (String(url) === "api/state") { calls += 1; return {ok: true, json: async () => songState()}; }
+      if (String(url) === "api/state") {
+        calls += 1;
+        const s = songState();
+        if (opts.skipAt !== undefined && nowMs >= opts.skipAt * 1000) Object.assign(s, {title: "Skipped to", elapsed: nowMs / 1000 - opts.skipAt});
+        if (opts.reads) opts.reads.push({at: nowMs / 1000, title: s.title, context});
+        return {ok: true, json: async () => s};
+      }
       if (String(url) === "api/link/start") return {ok: true, json: async () => ({ok: true, lid: "abc123xyz", code: "AB12", ttl: 600})};
       return {ok: true, json: async () => ({})};
     },
@@ -471,6 +477,35 @@ async function countStateCalls(mode, opts = {}) {
     assert.match(elements.get("signin").innerHTML, /AB12/, "the code to type on the phone is shown");
   }
   return calls;
+}
+
+// Auto timing: one sync read per song, one check at max(15 s, 15%), then the end read at +2 s.
+async function runAutoTimingTests() {
+  const four = [];
+  assert.equal(await countStateCalls("songend", {dur: 240, reads: four}), 30, "4 min songs: exactly two reads per song");
+  assert.deepEqual(four.slice(0, 6).map((r) => r.at), [0, 36, 242, 276, 482, 516]);
+  for (let i = 0; i < 15; i++) assert.equal(four.filter((r) => r.title === "Song " + i).length, 2, "Song " + i);
+
+  const short = [];
+  await countStateCalls("songend", {dur: 20, reads: short});
+  assert.deepEqual(short.slice(0, 3).map((r) => r.at), [0, 15, 22], "20 s song: no check before 15 s");
+
+  const skip = [];
+  await countStateCalls("songend", {dur: 240, skipAt: 12, reads: skip});   // skipped at 5 %
+  assert.deepEqual(skip.slice(0, 2).map((r) => [r.at, r.title]), [[0, "Song 0"], [36, "Skipped to"]]);
+  const run = (code) => vm.runInContext(code, skip[0].context);
+  assert.equal(run("curTitle"), "Skipped to");
+
+  // Same-song seek seen by the check: the clock follows the car.
+  run("verifyDone=false; performance.now=()=>0; st={duration:240}; base={elapsed:8,at:0,playing:true}");
+  assert.equal(run("nextDelay()"), 28000, "check at 15 %");
+  run("base={elapsed:30,at:0,playing:true}");
+  assert.equal(run("nextDelay()"), 15000, "just before the 15 % mark: the floor applies");
+  run("base={elapsed:40,at:0,playing:true}");
+  assert.equal(run("nextDelay()"), 202000, "past 15 %: only the end read");
+  run("st={duration:12}; base={elapsed:1,at:0,playing:true}");
+  assert.equal(run("nextDelay()"), 13000, "song ends before the floor: the end read, not a later check");
+  console.log("auto timing tests passed");
 }
 
 async function runModeCallCounts() {
@@ -868,7 +903,7 @@ async function runCarFixTests() {
   console.log("car fix tests passed");
 }
 
-runBrowserIntegration().then(runModeCallCounts).then(runLanguageTests).then(runSearchAndMenuTests).then(runCarFixTests).then(() => {
+runBrowserIntegration().then(runModeCallCounts).then(runAutoTimingTests).then(runLanguageTests).then(runSearchAndMenuTests).then(runCarFixTests).then(() => {
   console.log("lyrics sync buffering tests passed");
 }).catch((error) => {
   console.error(error);

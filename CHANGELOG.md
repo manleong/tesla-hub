@@ -5,6 +5,8 @@ All notable changes to this project. Dates are UTC+8.
 ## [Unreleased] – 2026-12-27
 
 ### Changed (after the car test passed)
+- **Auto** makes its early check at 15% of the song never sooner than 15 s, so an
+  early skip is corrected sooner. Still two reads per song.
 - The default read mode is now called **Auto** (中文 **自动**). Only the name changed; a saved choice is kept.
   README and troubleshooting now say when a skipped song is corrected.
 - The car name is shown in full when it fits: the menu popup is up to 560 px wide (was 380 px), and in
