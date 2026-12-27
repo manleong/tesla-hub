@@ -19,7 +19,9 @@ sh "/volume1/<share>/<folder>/tesla-hub/deploy/<script>.sh"
   It also removes DSM's ACL from `config/` so the container user (uid 10001) can read the public
   key and `allowed-cars.txt`.
 - `add-lyrics-address.sh` writes `/usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf`, tests it with
-  `nginx -t` and puts the old file back if nginx rejects it. Undo:
+  `nginx -t` and puts the old file back if nginx rejects it. `/lyrics` (no slash) redirects to `/lyrics/`
+  with the query kept, so a Tesla redirect URI without the final `/` works; the log line
+  `Tesla return /lyrics?code= (<host>): OK` checks it. Undo:
   `rm /usr/local/etc/nginx/conf.d/www.tesla-lyrics.conf && nginx -s reload`.
 - `register-tesla-domain.sh` reads the client secret inside the container and never prints it.
 - `TESLA_HUB_DIR=/path` overrides the project folder for any of them.

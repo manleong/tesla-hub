@@ -63,7 +63,7 @@ If DSM says *NanoCPUs can not be set*, a `cpus:` line was added to the compose f
 
 Run as root: `sh "/volume1/docker/tesla-hub/deploy/add-lyrics-address.sh"` (Task Scheduler as
 above). Needs `LYRICS_HOSTS` in `.env`. Result in `lyrics-check.log`: `App: OK` and
-`/lyrics (<host>): OK` for each host. Keep this task: **run it again after every DSM update**,
+`/lyrics (<host>): OK` and `Tesla return /lyrics?code= (<host>): OK` for each host. Keep this task: **run it again after every DSM update**,
 which rewrites nginx and drops the rule.
 
 ## 6. Updating
